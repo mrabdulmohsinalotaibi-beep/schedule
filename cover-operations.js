@@ -34,23 +34,100 @@ function clientOperations(){
   if(kind==='absence')return {title:'بيان حصص الانتظار',subtitle:absenceDate+' · '+(data.days[dayIndex(absenceDate)]||''),name:'انتظار-'+absenceDate+'.pdf',note:'مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',headers:['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'],widths:[160,350,350,400,200],rows:coverReportRows()};
   throw Error('لا يوجد تقرير قابل للطباعة في هذه الصفحة');
  }
+ const weeklyA3Font='Arial, "Noto Sans Arabic", sans-serif';
+ const weeklyA3MaxTeachers=50;
+ function weeklyA3Spec(){
+  const teachers=data.teachers.filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
+  const label=typeof activeScheduleLabel==='function'?String(activeScheduleLabel()||''):'';
+  if(teachers.length>weeklyA3MaxTeachers)throw Error('للطباعة المقروءة على ورقة A3 واحدة، صفِّ النتائج إلى ٥٠ معلّمًا أو أقل، أو اختر A4.');
+  const summary=[teachers.length+' معلّمًا','الأسبوع الدراسي كاملًا',label,query.trim()?'بحث: '+query.trim():'',reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
+  return {paper:'a3',title:'الجدول العام للمعلمين',school:data.school,name:'الجدول-الأسبوعي-A3.pdf',summary,days:[...data.days],periods:data.periods,
+   rows:teachers.map(t=>({name:t.name,nameReview:!!t.nameNote,load:counts(t).lessons,
+    slots:Array.from({length:data.days.length*data.periods},(_,i)=>{const slot=t.slots[i];return {value:slot?.value||'—',subject:slot?.value?slot.subject||'':'',review:!!slot?.note||slot?.value==='؟'};})}))};
+ }
+ function renderWeeklyA3(spec){
+  const canvas=document.createElement('canvas'),W=1190.55,H=841.89,scale=3;
+  canvas.width=Math.round(W*scale);canvas.height=Math.round(H*scale);
+  const ctx=canvas.getContext('2d');if(!ctx)throw Error('تعذر تجهيز ورقة A3.');
+  ctx.scale(canvas.width/W,canvas.height/H);ctx.direction='rtl';ctx.textBaseline='middle';
+  const box=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h);};
+  const text=(value,x,y,width,size,color='#25312b',weight='',align='right')=>{
+   ctx.fillStyle=color;ctx.font=(weight?weight+' ':'')+size+'px '+weeklyA3Font;ctx.textAlign=align;ctx.fillText(String(value),x,y,width);
+  };
+  const line=(x,y,x2,y2,color,width)=>{ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.moveTo(x,y);ctx.lineTo(x2,y2);ctx.stroke();};
+  const L=24,R=W-L,teacherWidth=134,loadWidth=40,grid=R-L,nameLeft=R-teacherWidth,
+    slotCount=spec.days.length*spec.periods,slotWidth=(grid-teacherWidth-loadWidth)/Math.max(1,slotCount),y0=72,dayHeight=18,periodHeight=14;
+  box(0,0,W,H,'#fff');box(L,17,grid,2.5,'#738c68');
+  text(spec.school||'جدول الذات',R,33,grid,19,'#26372a','bold');text(spec.title,R,52,grid,14,'#26372a','bold');
+  text(spec.summary,L,58,grid*.67,9,'#49594e','','left');
+  box(L,y0,grid,dayHeight+periodHeight,'#26372a');
+  text('المعلّم',R-6,y0+16,teacherWidth-12,11,'#fff','bold');
+  text('النصاب',L+loadWidth/2,y0+16,loadWidth-6,9,'#fff','bold','center');
+  const arNum=n=>new Intl.NumberFormat('ar-SA',{useGrouping:false}).format(n);
+  for(let d=0;d<spec.days.length;d++){
+   const groupRight=nameLeft-d*spec.periods*slotWidth;
+   box(groupRight-spec.periods*slotWidth,y0,spec.periods*slotWidth,dayHeight,d%2?'#394d3b':'#334638');
+   text(spec.days[d],groupRight-spec.periods*slotWidth/2,y0+dayHeight/2,spec.periods*slotWidth-5,11,'#fff','bold','center');
+   for(let p=0;p<spec.periods;p++)text(arNum(p+1),groupRight-(p+.5)*slotWidth,y0+dayHeight+periodHeight/2,slotWidth-3,9,'#fff','bold','center');
+  }
+  const start=y0+dayHeight+periodHeight,rows=spec.rows;let y=start;
+  const rowH=Math.min(24,(H-start-27)/Math.max(1,rows.length));
+  for(const [i,t] of rows.entries()){
+   box(L,y,grid,rowH,i%2?'#f1f5ef':'#fff');
+   text(t.name+(t.nameReview?' *':''),R-5,y+rowH/2,teacherWidth-10,9.5,t.nameReview?'#7a330f':'#25312b','bold');
+   text(arNum(t.load),L+loadWidth/2,y+rowH/2,loadWidth-5,9.5,'#25312b','bold','center');
+   for(const [j,slot] of t.slots.entries()){
+    const x=nameLeft-(j+1)*slotWidth,c=x+slotWidth/2;
+    if(slot.review)box(x,y,slotWidth,rowH,'#fdf2d9');
+    const value=slot.value+(slot.review?' *':'');
+    // Keep identifiers on their own line, with a separate smaller subject line.
+    // Canvas width-fitting preserves the exact stored strings without clipping.
+    text(value,c,y+(slot.subject?rowH*.31:rowH*.5),slotWidth-2.4,Math.min(9.5,rowH*.57),slot.review?'#6f3212':slot.value==='—'?'#667369':'#18251c','bold','center');
+    if(slot.subject)text(slot.subject,c,y+rowH*.76,slotWidth-2.4,Math.min(7.1,rowH*.47),'#334439','','center');
+   }
+   y+=rowH;line(L,y,R,y,'#cbd5c8',.45);
+  }
+  if(!rows.length){text('لا توجد نتائج تطابق التصفية الحالية',R-6,y+13,grid-12,11);y+=27;}
+  for(let j=0;j<=slotCount;j++){
+   const x=nameLeft-j*slotWidth,divider=j%spec.periods===0;
+   line(x,divider?y0:y0+dayHeight,x,y,divider?'#657869':'#a9b8a5',divider?.85:.35);
+  }
+  line(L,y0,L,y,'#657869',.8);line(R,y0,R,y,'#657869',.8);
+  text('جدول الذات   |   * يحتاج مراجعة   ·   — لا يوجد إسناد',R,H-15,grid,9,'#334439');
+  return canvas;
+ }
  function reportGroups(spec){return spec.groups||[{subtitle:spec.subtitle||'',rows:spec.rows||[]}];}
  function closeoutPrintSpec(){
   const [start,end]=closeoutPeriod(),{rows,totals}=schoolCloseout(start,end);
   return {rows:[...rows,['الإجمالي',...totals]],title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end,headers:closeoutHeaders,widths:[300,290,280,280,310],name:'تقرير-الانتظار-'+start+'-'+end+'.pdf',note:'المنفذة جزء من المسندة · التقرير يشمل السجلات المتاحة في الجدول الحالي'};
  }
- let printDeskSpec=null,printDeskFile=null,printDeskUrl='';
+ let printDeskSpec=null,printDeskFile=null,printDeskUrl='',printDeskKind='';
  function openSchedulePrint(){
   try{
-   printDeskSpec=printGrid(page);printDeskFile=null;printDeskUrl='';
+   printDeskKind=page;printDeskSpec=printGrid(page);printDeskFile=null;printDeskUrl='';
    const dialog=$('#modal');
-   openModal('طباعة / PDF',`<h3>${esc(printDeskSpec.title)}</h3><p class="small muted">تقدر تحفظ نسخة PDF حتى لو المتصفح ما فتح نافذة الطباعة. على الجوال تقدر تستخدم «مشاركة PDF» ثم «طباعة» إذا ظهرت في قائمة المشاركة.</p><div class="actions">${btn('تحميل PDF',"schedulePdfDesk('download')",'primary')}${btn('مشاركة PDF',"schedulePdfDesk('share')")}${btn('طباعة من المتصفح','printScheduleNative(printDeskSpec)')}</div><div id="printDeskStatus" role="status"></div>`,()=>true);
+   const format=printDeskKind==='master'?'<div class="field"><label for="schedulePrintFormat">حجم الورق</label><select id="schedulePrintFormat" onchange="setSchedulePrintFormat(this.value)"><option value="a4">A4 أفقي · حسب الأيام المعروضة</option><option value="a3">A3 أفقي · الأسبوع كاملًا في صفحة واحدة</option></select></div><p id="schedulePrintFormatHelp" class="small muted"></p>':'';
+   openModal('طباعة / PDF',`<h3>${esc(printDeskSpec.title)}</h3>${format}<p class="small muted">تقدر تحفظ نسخة PDF حتى لو المتصفح ما فتح نافذة الطباعة. على الجوال تقدر تستخدم «مشاركة PDF» ثم «طباعة» إذا ظهرت في قائمة المشاركة.</p><div class="actions">${btn('تحميل PDF',"schedulePdfDesk('download')",'primary')}${btn('مشاركة PDF',"schedulePdfDesk('share')")}${btn('طباعة من المتصفح','printScheduleNative(printDeskSpec)')}</div><div id="printDeskStatus" role="status"></div>`,()=>true);
    $('#apply').textContent='إغلاق';
    dialog.addEventListener('close',()=>{
+    printDeskKind='';
     const url=printDeskUrl;if(url)setTimeout(()=>URL.revokeObjectURL(url),120000);
     printDeskFile=null;printDeskUrl='';printDeskSpec=null;clearSchedulePrint();
    },{once:true});
   }catch(e){toast(e.message)}
+ }
+ function setSchedulePrintFormat(format){
+  if(printDeskKind!=='master')return;
+  const status=$('#printDeskStatus'),help=$('#schedulePrintFormatHelp');
+  try{
+   const next=format==='a3'?weeklyA3Spec():printGrid('master');
+   const url=printDeskUrl;if(url)setTimeout(()=>URL.revokeObjectURL(url),120000);
+   printDeskSpec=next;printDeskFile=null;printDeskUrl='';clearSchedulePrint();status.replaceChildren();
+   help.textContent=format==='a3'?'يشمل جميع أيام الأسبوع حتى لو تعرض يومًا واحدًا. يحافظ على البحث وخيار «المراجعة فقط».':'';
+  }catch(e){
+   $('#schedulePrintFormat').value=printDeskSpec?.paper==='a3'?'a3':'a4';
+   status.textContent=e.message;
+  }
  }
  function downloadScheduleFile(file,url=''){
   const link=document.createElement('a'), temp=!url;
@@ -75,11 +152,20 @@ function clientOperations(){
    downloadScheduleFile(file,url);
   }catch(e){status.textContent='تعذر إنشاء PDF: '+e.message;}
  }
- function clearSchedulePrint(){document.querySelector('#schedulePrintOnly')?.remove();document.body.classList.remove('schedule-printing');}
+ function clearSchedulePrint(){document.querySelector('#schedulePrintOnly')?.remove();document.querySelector('#scheduleA3Paper')?.remove();document.body.classList.remove('schedule-printing');}
  function printScheduleNative(spec){
   if(!spec)return;
   clearSchedulePrint();
   const el=document.createElement('article');el.id='schedulePrintOnly';el.dir='rtl';
+  if(spec.paper==='a3'){
+   try{
+    const style=document.createElement('style');style.id='scheduleA3Paper';style.media='print';
+    style.textContent='@page{size:A3 landscape;margin:0}html,body{margin:0!important;padding:0!important}#schedulePrintOnly{margin:0!important;padding:0!important}#schedulePrintOnly canvas{display:block;width:419mm;height:auto;max-width:none;max-height:none;break-inside:avoid}';
+    const canvas=renderWeeklyA3(spec);el.append(canvas);document.head.append(style);document.body.append(el);document.body.classList.add('schedule-printing');
+    el.getBoundingClientRect();window.print();
+   }catch(e){toast('تعذر فتح الطباعة. استخدم تنزيل PDF.');}
+   return;
+  }
   const min=spec.widths.reduce((x,y)=>x+y,0);
   el.innerHTML=reportGroups(spec).map(({rows,subtitle})=>`<section class="schedule-print-page"><h2>${esc(data.school)}</h2><h3>${esc(spec.title)}</h3>${subtitle?'<p>'+esc(subtitle)+'</p>':''}<table><colgroup>${spec.widths.map(n=>'<col style="width:'+100*n/min+'%">').join('')}</colgroup><thead><tr>${spec.headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows.length?rows.map(row=>'<tr>'+row.map(x=>'<td>'+esc(String(x??'—'))+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+spec.headers.length+'">لا توجد بيانات للطباعة</td></tr>'}</tbody></table>${spec.note?'<p>'+esc(spec.note)+'</p>':''}</section>`).join('');
   document.body.append(el);document.body.classList.add('schedule-printing');
@@ -268,6 +354,10 @@ export function enhanceCoverOperations(html){
  replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${fairTable()}`;');
  replace('function pdfCover(){\n const rows=coverReportRows(),chunks=[];', 'function pdfCover(report){\n const rows=report?.rows||coverReportRows(),chunks=[];');
  replace("for(let i=0;i<Math.max(1,rows.length);i+=13)chunks.push(rows.slice(i,i+13));const imgs=[];","for(const part of report?.groups||[{rows,subtitle:report?.subtitle}])for(let i=0;i<Math.max(1,part.rows.length);i+=13)chunks.push({rows:part.rows.slice(i,i+13),subtitle:part.subtitle});const imgs=[];");
+ replace("const imgs=[];\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;", "const large=report?.paper==='a3',pageW=large?1190.55:842,pageH=large?841.89:595,imgs=[];let pxW=1600,pxH=1130;if(large){const canvas=renderWeeklyA3(report);pxW=canvas.width;pxH=canvas.height;imgs.push(Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0)));chunks.length=0;}\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;");
+ replace("/MediaBox [0 0 842 595]","/MediaBox [0 0 '+pageW+' '+pageH+']");
+ replace("/Subtype /Image /Width 1600 /Height 1130 /ColorSpace","/Subtype /Image /Width '+pxW+' /Height '+pxH+' /ColorSpace");
+ replace("842 0 0 595 0 0 cm", "'+pageW+' 0 0 '+pageH+' 0 0 cm");
  replace("[headers,...chunks[pg]].entries()","[headers,...chunks[pg].rows].entries()");
  replace("ctx.fillText('بيان حصص الانتظار',1530,124);","ctx.fillText(report?.title||'بيان حصص الانتظار',1530,124);");
  replace("ctx.fillText('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||''),1530,163);","ctx.fillText((chunks[pg].subtitle??report?.subtitle)||('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||'')),1530,163);");

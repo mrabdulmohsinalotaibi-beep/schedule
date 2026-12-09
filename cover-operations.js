@@ -345,7 +345,7 @@ function clientOperations(){
   }
   if(kind==='teacher'){
    const t=getT(teacherFilter)||data.teachers[0];if(!t)throw Error('لا يوجد معلم للطباعة');
-   return {title:'جدول المعلم · '+t.name,subtitle:t.subject||'',name:'جدول-المعلم.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows:days.map((d,i)=>[d,...t.slots.slice(i*7,i*7+7).map(s=>subjects(s))])};
+   return {title:'جدول المعلم · '+t.name,subtitle:teacherSubjectLabel(t),name:'جدول-المعلم.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows:days.map((d,i)=>[d,...t.slots.slice(i*7,i*7+7).map(s=>subjects(s))])};
   }
   if(kind==='classes'){
    const cl=catalog().classes.find(c=>c.code===classFilter);if(!cl)throw Error('اختر فصلًا للطباعة');
@@ -361,7 +361,7 @@ function clientOperations(){
    const basic=kind==='teachers';
    const rows=list.map(t=>{
     const c=counts(t);
-    return basic?[t.name,t.subject||'—',c.lessons,t.target??'—',c.free]:[t.name,t.subject||'—',c.lessons,c.other,c.free,t.target??'—',t.target==null?'—':c.lessons-t.target,c.uncertain+(t.nameNote?1:0),data.covers.filter(x=>x.sub===t.id).length];
+    return basic?[t.name,teacherSubjectLabel(t)||'—',c.lessons,t.target??'—',c.free]:[t.name,teacherSubjectLabel(t)||'—',c.lessons,c.other,c.free,t.target??'—',t.target==null?'—':c.lessons-t.target,c.uncertain+(t.nameNote?1:0),data.covers.filter(x=>x.sub===t.id).length];
    });
    return {title:basic?'قائمة المعلمين':'تقرير أنصبة المعلمين',name:basic?'قائمة-المعلمين.pdf':'تقرير-الأنصبة.pdf',headers:basic?['المعلم','المادة','حصص الفصول','النصاب المستهدف','الخانات الفارغة']:['المعلم','المادة','الحصص','رموز أخرى','فارغ','المستهدف','الفارق','مراجعة','الانتظار'],widths:basic?[400,360,240,250,210]:[260,260,130,140,120,140,130,130,150],rows,note:'النصاب محسوب من حصص الفصول في الجدول.'};
   }

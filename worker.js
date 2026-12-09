@@ -1,5 +1,5 @@
 import UI from './ui.js';
-import SEED from './private-seed.js';
+import LEGACY_UI from './ui-legacy.js';
 import { DurableObject } from 'cloudflare:workers';
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
@@ -15,37 +15,122 @@ async function authenticated(req,env){
  if(!jwks||Date.now()>until||!jwks.some(k=>k.kid===h.kid)){const res=await fetch(ISS+'/cdn-cgi/access/certs');if(!res.ok)return false;jwks=(await res.json()).keys;until=Date.now()+300000;}
  const key=jwks.find(k=>k.kid===h.kid&&k.kty==='RSA');if(!key)return false;
  const pub=await crypto.subtle.importKey('jwk',key,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
- return await crypto.subtle.verify('RSASSA-PKCS1-v1_5',pub,dec(p[2]),new TextEncoder().encode(p[0]+'.'+p[1]));
+ if(typeof c.sub!=='string'||!c.sub||c.sub.length>160||!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',pub,dec(p[2]),new TextEncoder().encode(p[0]+'.'+p[1])))return false;return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ISS+'|'+c.sub))),b=>b.toString(16).padStart(2,'0')).join('');
  }catch{return false;}
 }
 function valid(x){return x&&x.version===1&&Array.isArray(x.days)&&x.days.length===5&&x.periods===7&&Array.isArray(x.teachers)&&x.teachers.length<=500&&x.teachers.every(t=>typeof t.id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(t.id)&&typeof t.name==='string'&&Array.isArray(t.slots)&&t.slots.length===35&&t.slots.every(s=>s&&typeof s.value==='string'&&typeof s.note==='string'))&&new Set(x.teachers.map(t=>t.id)).size===x.teachers.length&&Array.isArray(x.absences)&&x.absences.every(a=>a&&/^[a-zA-Z0-9_-]{1,128}$/.test(a.id)&&/^[a-zA-Z0-9_-]{1,128}$/.test(a.t)&&typeof a.date==='string')&&Array.isArray(x.covers)&&x.covers.every(c=>c&&/^[a-zA-Z0-9_-]{1,128}$/.test(c.id)&&/^[a-zA-Z0-9_-]{1,128}$/.test(c.t)&&/^[a-zA-Z0-9_-]{1,128}$/.test(c.sub)&&Number.isInteger(c.p)&&c.p>=0&&c.p<7&&typeof c.date==='string')&&Array.isArray(x.history)&&x.settings&&typeof x.school==='string'}
+const scheduleSignalId=/^[a-f0-9]{32}$/;
+const scheduleSignalKey=/^[a-f0-9]{64}$/;
+function scheduleSignalDescription(s){
+ if(typeof s!=='string'||s.length>35000||!s.startsWith('v=0\r\n')||/[\0]/.test(s))return false;
+ const media=s.split('\r\n').filter(line=>line.startsWith('m='));
+ return media.length===1&&/^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel$/.test(media[0]);
+}
+async function scheduleSignalRead(req){
+ if(Number(req.headers.get('content-length')||0)>40000||!req.body)throw Error('invalid');
+ const reader=req.body.getReader(),chunks=[];let total=0;
+ while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>40000){void reader.cancel().catch(()=>{});throw Error('large');}chunks.push(value);}
+ const bytes=new Uint8Array(total);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}
+ return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+}
+async function schedulePeerSignal(room,req){
+ if(req.method!=='POST'||new URL(req.url).pathname!=='/api/peer-signal')return json({error:'not found'},404);
+ let x;try{x=await scheduleSignalRead(req)}catch{return json({error:'invalid'},400)}
+ if(!x||!['pulse','offer','answer'].includes(x.op)||typeof x.id!=='string'||!scheduleSignalId.test(x.id)||typeof x.key!=='string'||!scheduleSignalKey.test(x.key))return json({error:'invalid'},400);
+ const allowed=x.op==='pulse'?['op','id','key','acks']:['op','id','key','to','session','sdp'];
+ if(Object.keys(x).some(k=>!allowed.includes(k)))return json({error:'invalid'},400);
+ if(x.op==='pulse'&&(!Array.isArray(x.acks)||x.acks.length>32||x.acks.some(a=>typeof a!=='string'||!scheduleSignalId.test(a))))return json({error:'invalid'},400);
+ if(x.op!=='pulse'&&(typeof x.to!=='string'||!scheduleSignalId.test(x.to)||x.to===x.id||typeof x.session!=='string'||!scheduleSignalId.test(x.session)||!scheduleSignalDescription(x.sdp)||(x.op==='offer'&&x.id>x.to)||(x.op==='answer'&&x.id<x.to)))return json({error:'invalid'},400);
+ const now=Date.now();
+ for(const [id,member]of room)if(now-member.seen>45000)room.delete(id);
+ let sender=room.get(x.id);
+ if(!sender){if(x.op!=='pulse')return json({error:'peer not present'},410);if(room.size>=12)return json({error:'room full'},429);sender={key:x.key,seen:now,messages:[],sent:[],lastPulse:0};room.set(x.id,sender);}
+ if(sender.key!==x.key)return json({error:'wrong peer key'},403);
+ if(x.op==='pulse'){
+  if(now-sender.lastPulse<600)return json({error:'slow down'},429);
+  sender.seen=sender.lastPulse=now;const ack=new Set(x.acks);
+  sender.messages=sender.messages.filter(m=>now-m.at<=30000&&!ack.has(m.mid)&&room.has(m.from));
+  return json({peers:[...room.keys()].filter(id=>id!==x.id).sort(),messages:sender.messages.map(({at,...m})=>m)});
+ }
+ const to=room.get(x.to);if(!to)return json({error:'peer not present'},410);
+ sender.sent=sender.sent.filter(at=>now-at<30000);if(sender.sent.length>=24)return json({error:'slow down'},429);sender.sent.push(now);
+ to.messages=to.messages.filter(m=>now-m.at<=30000&&room.has(m.from));if(to.messages.length>=24)return json({error:'mailbox full'},429);
+ to.messages.push({mid:crypto.randomUUID().replace(/-/g,''),from:x.id,session:x.session,op:x.op,sdp:x.sdp,at:now});return json({ok:true});
+}
+
 export class ScheduleStore extends DurableObject{
- constructor(ctx,env){super(ctx,env);this.storage=ctx.storage;this.sql=ctx.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL, original TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS schedule_snapshots (key TEXT PRIMARY KEY, kind TEXT NOT NULL, revision INTEGER NOT NULL, saved_at TEXT NOT NULL, label TEXT NOT NULL, data TEXT NOT NULL)');}
+ constructor(ctx,env){super(ctx,env);this.storage=ctx.storage;this.sql=ctx.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS schedule (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL, original TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS schedule_snapshots (key TEXT PRIMARY KEY, kind TEXT NOT NULL, revision INTEGER NOT NULL, saved_at TEXT NOT NULL, label TEXT NOT NULL, data TEXT NOT NULL)');this.sql.exec('CREATE TABLE IF NOT EXISTS local_schedule_migration (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, receipt TEXT NOT NULL)');}
  snapshot(row,kind,key,label){this.sql.exec('INSERT OR IGNORE INTO schedule_snapshots (key,kind,revision,saved_at,label,data) VALUES (?,?,?,?,?,?)',key,kind,row.revision,new Date().toISOString(),label,row.data);}
  prune(kind,limit){this.sql.exec('DELETE FROM schedule_snapshots WHERE kind=? AND key NOT IN (SELECT key FROM schedule_snapshots WHERE kind=? ORDER BY saved_at DESC, revision DESC LIMIT ?)',kind,kind,limit);}
- async fetch(req){const url=new URL(req.url);
- this.sql.exec('INSERT OR IGNORE INTO schedule VALUES(1,0,?,?)',JSON.stringify(SEED),JSON.stringify(SEED));
+ async legacy(req){const url=new URL(req.url);if(this.migration())return json({error:'local storage only'},410);
+ 
  if(url.pathname==='/api/backups'){
   if(req.method==='GET'){const key=url.searchParams.get('key');if(key){const rows=this.sql.exec('SELECT key,kind,revision,saved_at,label,data FROM schedule_snapshots WHERE key=?',key).toArray();return rows.length?json({...rows[0],data:JSON.parse(rows[0].data)}):json({error:'not found'},404);}return json({items:this.sql.exec('SELECT key,kind,revision,saved_at,label FROM schedule_snapshots ORDER BY saved_at DESC,revision DESC').toArray()});}
   if(req.method==='POST'){let p;try{const raw=await req.text();if(raw.length>2000)return json({error:'invalid'},400);p=JSON.parse(raw)}catch{return json({error:'invalid'},400)}if(!p||!Number.isInteger(p.revision)||typeof p.label!=='string'||!p.label.trim()||p.label.length>120)return json({error:'invalid'},400);
-   return this.storage.transactionSync(()=>{const row=this.sql.exec('SELECT revision,data FROM schedule WHERE id=1').one();if(row.revision!==p.revision)return json({error:'conflict'},409);if(this.sql.exec("SELECT COUNT(*) AS n FROM schedule_snapshots WHERE kind='archive'").one().n>=12)return json({error:'archive limit'},409);const key='archive-'+crypto.randomUUID();this.snapshot(row,'archive',key,p.label.trim());return json({key});});}
+   return this.storage.transactionSync(()=>{if(this.migration())return json({error:'local storage only'},410);const row=this.sql.exec('SELECT revision,data FROM schedule WHERE id=1').one();if(row.revision!==p.revision)return json({error:'conflict'},409);if(this.sql.exec("SELECT COUNT(*) AS n FROM schedule_snapshots WHERE kind='archive'").one().n>=12)return json({error:'archive limit'},409);const key='archive-'+crypto.randomUUID();this.snapshot(row,'archive',key,p.label.trim());return json({key});});}
   return json({error:'method'},405);
  }
- if(req.method==='GET'){this.sql.exec('INSERT OR IGNORE INTO schedule VALUES(1,0,?,?)',JSON.stringify(SEED),JSON.stringify(SEED));const row=this.sql.exec('SELECT revision,data,original FROM schedule WHERE id=1').one();return json({revision:row.revision,data:JSON.parse(row.data),original:JSON.parse(row.original)});}
+ if(req.method==='GET'){const row=this.sql.exec('SELECT revision,data,original FROM schedule WHERE id=1').toArray()[0];return row?json({revision:row.revision,data:JSON.parse(row.data),original:JSON.parse(row.original)}):json({error:'legacy schedule unavailable'},404);}
  if(req.method==='PUT'){let payload;try{const raw=await req.text();if(new TextEncoder().encode(raw).length>1500000)return json({error:'too large'},413);payload=JSON.parse(raw)}catch{return json({error:'invalid'},400)}
  if(!payload||!Number.isInteger(payload.revision)||payload.revision<0||!valid(payload.data))return json({error:'invalid'},400);
- this.sql.exec('INSERT OR IGNORE INTO schedule VALUES(1,0,?,?)',JSON.stringify(SEED),JSON.stringify(SEED));
- return this.storage.transactionSync(()=>{const row=this.sql.exec('SELECT revision,data FROM schedule WHERE id=1').one();if(row.revision!==payload.revision)return json({error:'conflict'},409);
+ 
+ return this.storage.transactionSync(()=>{if(this.migration())return json({error:'local storage only'},410);const row=this.sql.exec('SELECT revision,data FROM schedule WHERE id=1').one();if(row.revision!==payload.revision)return json({error:'conflict'},409);
  const now=new Date(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
  this.snapshot(row,'recent','rev-'+row.revision,'قبل التعديل');this.snapshot(row,'daily','day-'+day,'بداية يوم التعديل');this.prune('recent',12);this.prune('daily',7);
  const updated=this.sql.exec('UPDATE schedule SET revision=revision+1,data=? WHERE id=1 AND revision=? RETURNING revision',JSON.stringify(payload.data),payload.revision).toArray();return updated.length?json({revision:updated[0].revision}):json({error:'conflict'},409);});}
  return json({error:'method'},405);
  }
+ migration(){return this.sql.exec('SELECT revision,receipt FROM local_schedule_migration WHERE id=1').toArray()[0]||null;}
+ async fetch(req){
+  const url=new URL(req.url);
+  if(url.pathname==='/api/peer-signal')return schedulePeerSignal((this.scheduleSignalRoom??=new Map()),req);
+  if(url.pathname!=='/api/local-migration')return this.legacy(req);
+  if(req.method==='GET'){
+   const seal=this.migration(),key=url.searchParams.get('archive'),copy=url.searchParams.get('copy')==='1';
+   if(!key&&!copy)return json({sealed:Boolean(seal)});
+   if(seal)return json({error:'legacy copy disabled'},410);
+   if(key){
+    if(!/^[a-zA-Z0-9-]{1,90}$/.test(key))return json({error:'invalid backup key'},400);
+    const item=this.sql.exec('SELECT key,kind,revision,saved_at,label,data FROM schedule_snapshots WHERE key=?',key).toArray()[0];
+    return item?json({...item,data:JSON.parse(item.data)}):json({error:'missing backup'},404);
+   }
+   const row=this.sql.exec('SELECT revision,data,original FROM schedule WHERE id=1').toArray()[0];
+   if(!row)return json({error:'migration source missing'},404);
+   const items=this.sql.exec('SELECT key,kind,revision,saved_at,label FROM schedule_snapshots ORDER BY saved_at DESC,revision DESC').toArray();
+   return json({revision:row.revision,data:JSON.parse(row.data),original:JSON.parse(row.original),items});
+  }
+  if(req.method!=='POST')return json({error:'method'},405);
+  let x;try{const reader=req.body?.getReader();if(!reader)return json({error:'invalid'},400);let total=0, buf=[];while(true){const r=await reader.read();if(r.done)break;total+=r.value.length;if(total>512){void reader.cancel().catch(()=>{});return json({error:'invalid'},400)}buf.push(r.value);}x=JSON.parse(await new Blob(buf).text());}catch{return json({error:'invalid'},400)}
+  if(!x||Object.keys(x).sort().join(',')!=='receipt,revision'||!Number.isSafeInteger(x.revision)||x.revision<0||typeof x.receipt!=='string'||!(/^[a-f0-9-]{36}$/).test(x.receipt))return json({error:'invalid'},400);
+  return this.storage.transactionSync(()=>{
+   const last=this.migration();if(last)return last.revision===x.revision&&last.receipt===x.receipt?json({sealed:true}):json({error:'already migrated'},409);
+   const state=this.sql.exec('SELECT revision FROM schedule WHERE id=1').toArray()[0];
+   if(state?.revision!==x.revision)return json({error:'version changed'},409);
+   this.sql.exec('INSERT INTO local_schedule_migration VALUES(1,?,?)',x.revision,x.receipt);return json({sealed:true});
+  });
+ }
 }
-export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});if(!await authenticated(req,env))return new Response('Access denied',{status:403,headers});
+export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});const scope=await authenticated(req,env);if(!scope)return new Response('Access denied',{status:403,headers});
  if((url.pathname==='/brand-icon.png'||url.pathname==='/favicon.ico')&&['GET','HEAD'].includes(req.method)){const bytes=Uint8Array.from(atob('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'),c=>c.charCodeAt(0));return new Response(req.method==='HEAD'?null:bytes,{headers:{...headers,'Content-Type':'image/png'}});}
- const store=env.SCHEDULE.get(env.SCHEDULE.idFromName('owner'));if(url.pathname==='/api/backups'&&['GET','POST'].includes(req.method)){if(req.method==='POST'&&(req.headers.get('Origin')!==url.origin||!req.headers.get('Content-Type')?.startsWith('application/json')))return json({error:'origin'},403);return store.fetch(req);}
- if(url.pathname==='/manifest.webmanifest'&&req.method==='GET')return json({id:'/',name:'جداول الذات',short_name:'جداول الذات',lang:'ar',dir:'rtl',start_url:'/',scope:'/',display:'standalone',theme_color:'#26372A',background_color:'#F5F6F1',icons:[{src:'/brand-icon.png?v=2',sizes:'192x192',type:'image/png'}]});
- if(url.pathname==='/api/schedule'&&req.method==='PUT'){if(req.headers.get('Origin')!==url.origin||!req.headers.get('Content-Type')?.startsWith('application/json'))return json({error:'origin'},403);return store.fetch(req);}
- if(url.pathname==='/'&&req.method==='GET'){const res=await store.fetch(new Request('https://internal/state'));if(!res.ok)return new Response('Unavailable',{status:503,headers});const state=await res.json();const body=UI.replace('__PRIVATE_ORIGINAL__',()=>safe(state.original)).replace('__PRIVATE_CURRENT__',()=>safe({data:state.data,revision:state.revision}));return new Response(body,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});}
- return new Response('Not found',{status:404,headers});}};
+ const store=env.SCHEDULE.get(env.SCHEDULE.idFromName('owner'));
+ if(url.pathname==='/api/backups'||url.pathname==='/api/schedule'){
+  const allowed=url.pathname==='/api/backups'?['GET','POST']:['PUT'];
+  if(!allowed.includes(req.method))return json({error:'method'},405);
+  if(req.method!=='GET'&&(req.headers.get('Origin')!==url.origin||req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'))return json({error:'origin'},403);
+  return store.fetch(new Request('https://internal'+url.pathname+url.search,req));
+ }
+ if(url.pathname==='/api/peer-signal'||url.pathname==='/api/local-migration'){
+  if(req.method==='POST'&&(req.headers.get('Origin')!==url.origin||req.headers.get('Content-Type')?.split(';')[0].trim()!=='application/json'))return json({error:'origin'},403);
+  if(url.pathname==='/api/peer-signal'&&req.method!=='POST')return json({error:'invalid method'},405);
+  return store.fetch(new Request('https://internal'+url.pathname+url.search,req));
+ }
+  if(url.pathname==='/manifest.webmanifest'&&req.method==='GET')return json({id:'/',name:'جداول الذات',short_name:'جداول الذات',lang:'ar',dir:'rtl',start_url:'/',scope:'/',display:'standalone',theme_color:'#26372A',background_color:'#F5F6F1',icons:[{src:'/brand-icon.png?v=2',sizes:'192x192',type:'image/png'}]});
+ if((url.pathname==='/'||url.pathname==='/local')&&req.method==='GET'){
+  const res=await store.fetch(new Request('https://internal/api/local-migration'));if(!res.ok)return new Response('Unavailable',{status:503,headers});
+  const {sealed}=await res.json();let body;
+  if(url.pathname==='/'&&!sealed){const legacy=await store.fetch(new Request('https://internal/state'));if(!legacy.ok)return new Response('Unavailable',{status:503,headers});
+   const state=await legacy.json();body=LEGACY_UI.replace('__PRIVATE_ORIGINAL__',()=>safe(state.original)).replace('__PRIVATE_CURRENT__',()=>safe({data:state.data,revision:state.revision}));
+  }else body=UI.replace('__PRIVATE_MODE__',()=>safe({scope,sealed}));
+  return new Response(body,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});
+ }
+  return new Response('Not found',{status:404,headers});}};

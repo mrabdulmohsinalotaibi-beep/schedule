@@ -8,11 +8,12 @@ const ctx=vm.createContext({Request,Response,URL,Blob,TextEncoder,TextDecoder,at
 const code=fs.readFileSync('worker.js','utf8');
 const m=new vm.SourceTextModule(code,{context:ctx});
 let auth;
-const html='<html><a href="/local">local</a><script>fetch(\'/api/local-migration\');fetch(\'/api/peer-signal\')</script>__PRIVATE_MODE__</html>';
 await m.link(p=>{
   if(p==='cloudflare:workers')return new vm.SyntheticModule(['DurableObject'],function(){this.setExport('DurableObject',class{})},{context:ctx});
   if(p.includes('own-login'))return auth=new vm.SourceTextModule(fs.readFileSync('own-login.js','utf8'),{context:ctx});
-  return new vm.SourceTextModule('export default '+JSON.stringify(html),{context:ctx});
+  if(p.includes("cover-operations"))return new vm.SourceTextModule(fs.readFileSync("cover-operations.js","utf8"),{context:ctx});
+  if(p==="./ui.js"||p==="./ui-legacy.js")return new vm.SourceTextModule(fs.readFileSync(p,"utf8"),{context:ctx});
+  throw Error('Unexpected fixture import: '+p);
 });
 await m.evaluate();
 const mem=new Map(), store={
@@ -47,7 +48,7 @@ assert.equal((await request('/login/verify',{cookie:flow2,payload:{code:otp}})).
 const verified=await request('/login/verify',{cookie:flow,payload:{code:otp}});assert.equal(verified.status,200);
 const token=verified.headers.get('Set-Cookie').split(';')[0];assert.deepEqual(await verified.json(),{ok:true});
 assert.equal((await request('/login/verify',{cookie:flow,payload:{code:otp}})).status,401);
-const view=await request('/login/workspace',{cookie:token});assert.equal(view.status,200);const viewBody=await view.text();assert.match(viewBody,new RegExp(scope));assert.match(viewBody,/\/login\/workspace\/api\/peer-signal/);assert.match(viewBody,/\/login\/workspace\/local/);
+const view=await request('/login/workspace',{cookie:token});assert.equal(view.status,200);const viewBody=await view.text();assert.match(viewBody,new RegExp(scope));assert.match(viewBody,/\/login\/workspace\/api\/peer-signal/);assert.match(viewBody,/\/login\/workspace\/api\/local-migration/);assert.match(viewBody,/تقرير إقفال الشهر/);
 assert.equal((await request('/login/workspace/api/peer-signal',{cookie:token,payload:{}})).status,200);
 assert.equal((await request('/login/workspace/api/peer-signal',{cookie:token,payload:{},origin:'https://example.test'})).status,403);
 assert.equal((await request('/login/signout',{cookie:token,payload:{},origin:'https://example.test'})).status,403);

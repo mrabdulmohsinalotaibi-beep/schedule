@@ -1,7 +1,9 @@
+import {enhanceCoverOperations} from './cover-operations.js';
 import {ownAuthDO,ownLoginEnabled,ownLoginRoute,connectOwnLogin,ownScope} from './own-login.js';
 import UI from './ui.js';
 import LEGACY_UI from './ui-legacy.js';
 import { DurableObject } from 'cloudflare:workers';
+const opsUI=enhanceCoverOperations(UI), opsLegacyUI=enhanceCoverOperations(LEGACY_UI);
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json=(v,status=200)=>Response.json(v,{status,headers});
@@ -150,8 +152,8 @@ export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!
   const res=await store.fetch(new Request('https://internal/api/local-migration'));if(!res.ok)return new Response('Unavailable',{status:503,headers});
   const {sealed}=await res.json();let body;
   if(url.pathname==='/'&&!sealed){const legacy=await store.fetch(new Request('https://internal/state'));if(!legacy.ok)return new Response('Unavailable',{status:503,headers});
-   const state=await legacy.json();body=(personal?ownUi(brandedUi(LEGACY_UI)):brandedUi(LEGACY_UI)).replace('__PRIVATE_ORIGINAL__',()=>safe(state.original)).replace('__PRIVATE_CURRENT__',()=>safe({data:state.data,revision:state.revision}));
-  }else body=(personal?ownUi(brandedUi(UI)):brandedUi(UI)).replace('__PRIVATE_MODE__',()=>safe({scope,sealed}));
+   const state=await legacy.json();body=(personal?ownUi(brandedUi(opsLegacyUI)):brandedUi(opsLegacyUI)).replace('__PRIVATE_ORIGINAL__',()=>safe(state.original)).replace('__PRIVATE_CURRENT__',()=>safe({data:state.data,revision:state.revision}));
+  }else body=(personal?ownUi(brandedUi(opsUI)):brandedUi(opsUI)).replace('__PRIVATE_MODE__',()=>safe({scope,sealed}));
   return new Response(body,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});
  }
   return new Response('Not found',{status:404,headers});}};

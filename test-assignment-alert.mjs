@@ -39,7 +39,7 @@ try{
  await page.locator('#assignmentAlertDay').selectOption('1');
  assert.match(await details.innerText(),/كل حصص الفصول مسندة/);
  await page.getByRole('button',{name:'عرض الجدول لهذا اليوم'}).click();
- assert.equal(await page.locator('#content select').first().inputValue(),'1');
+ assert.equal(await page.getByLabel('اليوم',{exact:true}).inputValue(),'1');
  assert.match(await banner.innerText(),/الاثنين/);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  assert.equal(await page.evaluate(()=>assignmentGaps(5).configured),false);

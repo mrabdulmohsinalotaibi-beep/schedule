@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),{chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');
@@ -55,7 +56,7 @@ const origin='http://127.0.0.1:'+app.address().port;
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,args:['--no-sandbox','--disable-dev-shm-usage','--disable-features=WebRtcHideLocalIpsWithMdns','--allow-loopback-in-peer-connection']});
 try{
  assert.equal((await fetch(origin)).status,403);
- const contexts=await Promise.all([390,1024].map(width=>browser.newContext({viewport:{width,height:850},extraHTTPHeaders:{'x-test-signed-in':'yes'}})));
+ const contexts=await Promise.all([390,1024].map(width=>browser.newContext({viewport:{width,height:850},acceptDownloads:true,extraHTTPHeaders:{'x-test-signed-in':'yes'}})));
  const [a,b]=await Promise.all(contexts.map(c=>c.newPage()));const errors=[];for(const p of [a,b]){p.on('pageerror',e=>errors.push(e.message));await p.addInitScript(()=>{const Original=RTCPeerConnection;window.testPeer=[];window.RTCPeerConnection=class extends Original{constructor(...x){super(...x);window.testPeer.push(this);}};});}
  await a.goto(origin);
  assert.equal(await a.getByRole('link',{name:'إعداد الحفظ على الجهاز'}).isVisible(),true);
@@ -104,6 +105,41 @@ try{
  // Disconnect A and prove B opens solely from its own local persisted copy.
  await a.close();await b.reload();await b.locator('.hero-actions').waitFor();assert.equal(await b.evaluate(()=>data.school),'مدرسة بعد اختبار المزامنة');
  assert.equal(await b.evaluate(()=>data.archivedCovers[0].id),'previous-term');
+
+ const pw='SyntheticRestore123!';
+ b.on('dialog',d=>d.accept(d.type()==='prompt'?pw:undefined));
+ const exported=await b.evaluate(()=>envelopeFromActive());
+ const download=b.waitForEvent('download');
+ await b.evaluate(()=>go('settings'));
+ await b.getByRole('button',{name:'نسخة مشفّرة لجميع الجداول',exact:true}).click();
+ const file=await download;
+ assert.match(file.suggestedFilename(),/جميع-الجداول/);
+ const bytes=await readFile(await file.path());
+ assert.equal(bytes.includes(Buffer.from('جدول تجريبي مستقل')),false);
+ const blank=await browser.newContext({viewport:{width:390,height:844},extraHTTPHeaders:{'x-test-signed-in':'yes'}});
+ await blank.route('**/__only_test_datachannel',r=>r.fulfill({json:{peers:[],messages:[],count:0}}));
+ const recovery=await blank.newPage();recovery.on('pageerror',e=>errors.push(e.message));
+ let answer='not the password';
+ recovery.on('dialog',d=>d.accept(d.type()==='prompt'?answer:undefined));
+ await recovery.goto(origin+'/local');
+ await recovery.getByRole('button',{name:'استيراد نسخة مشفّرة',exact:true}).waitFor();
+ const upload=async()=>{await recovery.locator('#fileInput').setInputFiles([]);await recovery.locator('#fileInput').setInputFiles({buffer:bytes,name:'all.athat',mimeType:'application/octet-stream'});};
+ await upload();
+ await recovery.getByText(/كلمة المرور غير صحيحة أو الملف تالف/).waitFor();
+ assert.equal(await recovery.evaluate(()=>Boolean(localRecord)),false);
+ answer=pw;
+ await upload();await recovery.getByText('معاينة استعادة جميع الجداول',{exact:true}).waitFor();
+ await recovery.locator('#apply').click();
+ await recovery.getByText('حدد الموافقة أولًا',{exact:true}).waitFor();
+ assert.equal(await recovery.evaluate(()=>Boolean(localRecord)),false);
+ await recovery.locator('#confirmPortfolioRestore').check();await recovery.locator('#apply').click();
+ await recovery.locator('.schedule-portfolio-bar').waitFor();
+ assert.deepEqual(await recovery.evaluate(()=>localRecord.data),exported);
+ assert.equal(await recovery.evaluate(()=>Object.keys(localRecord.data.schedulePortfolio.tables).length),1);
+ await recovery.reload();await recovery.locator('.schedule-portfolio-bar').waitFor();
+ assert.deepEqual(await recovery.evaluate(()=>localRecord.data),exported);
+ await blank.close();
+
  const late=await fetch(origin+'/api/local-migration?copy=1',{headers:{'x-test-signed-in':'yes'}});assert.equal(late.status,410);
  assert.equal(reqLog.some(x=>x.method==='PUT'),false);
 

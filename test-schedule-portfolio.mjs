@@ -89,6 +89,23 @@ try{
  const response=await fetch(url+'/api/schedule',{method:'PUT',headers:{'content-type':'application/json',origin:url,'x-fixture-session':'yes'},body:JSON.stringify({revision:db.prepare('SELECT revision FROM schedule').get().revision,data:malformed})});
  assert.equal(response.status,400);
  assert.equal(read().covers[0].id,'c1');
+
+ prompt='TestBackupOnly-123!';
+ await fx(()=>go('settings'));
+ const specs=await fx(()=>[backupFilename(),backupFilename('all')]);assert.notEqual(...specs);
+ const d=page.waitForEvent('download');await click('نسخة مشفّرة لجميع الجداول');
+ const dl=await d,bytes=await fs.promises.readFile(await dl.path());
+ assert.match(dl.suggestedFilename(),/جميع-الجداول/);
+ assert.equal(bytes.includes(Buffer.from('جدول مستقل معدل')),false);
+ const openName=await fx(()=>activeScheduleLabel());
+ await fx(()=>commit('تعديل محفوظ قبل الاستيراد',()=>data.teachers[0].slots[0].value='3/1'));await save();
+ await page.locator('#fileInput').setInputFiles({name:'all.athat',buffer:bytes,mimeType:'application/octet-stream'});
+ await page.getByText('معاينة استعادة جميع الجداول',{exact:true}).waitFor();
+ assert.match(await page.locator('#modal').innerText(),/إضافة كجدول مستقل/);
+ await page.locator('#confirmPortfolioRestore').check();await page.locator('#apply').click();await save();
+ assert.equal(read().schedulePortfolio.tables[a].data.teachers[0].slots[0].value,'3/1');
+ assert.equal(Object.values(read().schedulePortfolio.tables).filter(e=>e.name.includes(openName)).length,2);
+ assert.ok(Object.values(read().schedulePortfolio.tables).some(e=>e.name.includes('من النسخة')&&e.data.teachers[0].slots[0].value==='2/1'));
  assert.deepEqual(errors,[]);
  console.log('PASS: existing schedule kept, copy and blank plans, isolated assignment/absence, durable reopen, rename, malformed payload rejected');
 }finally{await context.close();await browser.close();server.close();globalThis.fetch=native}

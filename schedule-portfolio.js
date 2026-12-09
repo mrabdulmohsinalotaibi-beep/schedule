@@ -10,6 +10,74 @@ export function validateSchedulePortfolio(value,validateBody){
 }
 
 function portfolioClient(){
+ const allBackupFormat='athat-schedule-all-tables-v1';
+ function backupFilename(kind='single',ext='athat'){
+  const time=new Date().toISOString().slice(11,19).replaceAll(':','');
+  if(kind==='all')return 'جدول-الذات-جميع-الجداول-'+saudiDate()+'-'+time+'.'+ext;
+  const name=activeScheduleLabel().replace(/[\u0000-\u001f<>:"/\\|?*]/g,' ').trim().slice(0,50)||'جدول';
+  const suffix=portfolioId==='primary'?'رئيسي':portfolioId.slice(-8);
+  return 'جدول-الذات-'+name+'-'+suffix+'-'+saudiDate()+'-'+time+'.'+ext;
+ }
+ function downloadAllTables(){
+  const envelope=clone(envelopeFromActive());
+  void encryptedBackup({format:allBackupFormat,envelope},backupFilename('all'));
+ }
+ function portfolioEntries(root){
+  const box=portfolioMeta(root);
+  return [['primary',box.primaryLabel,scheduleBody(root)],...Object.entries(box.tables).map(([id,t])=>[id,t.name,t.data])];
+ }
+ function reviewPortableTables(file,filename){
+  const root=file?.envelope;
+  if(file?.format!==allBackupFormat||!root||!safeImportData(root)||!validateSchedulePortfolio(root,safeImportData)||!portfolioFits(root))throw Error('نسخة الجداول غير صالحة أو تتجاوز سعة الحفظ');
+  const fresh=typeof writableHere==='function'&&!localRecord;
+  if(fresh&&(!localMode.sealed||!localVault||migrationBusy))throw Error('أكمل إعداد الحفظ المحلي قبل استعادة كل الجداول');
+  if(!fresh&&!canChangePortfolio())return;
+  if(!fresh&&typeof writableHere==='function'&&localRecord?.pending)throw Error('حل اختلاف نسختي الجهازين قبل استعادة ملف الجداول');
+  const current=fresh?null:envelopeFromActive(),before=JSON.stringify(current);
+  const canonical=v=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+  const currentIds=new Map(current?portfolioEntries(current).map(([id,,d])=>[id,canonical(d)]):[]);
+  const labels=new Set(current?portfolioEntries(current).map(([,label])=>label):[]);
+  const cfg=current?portfolioMeta(current):emptyPortfolio(),tables={...cfg.tables};
+  let inserts=0;
+  function uniqueCopyName(label){
+   if(!labels.has(label)){labels.add(label);return label}
+   let n=1,candidate;
+   do{const tail=' · من النسخة'+(n>1?' '+n:'');candidate=label.slice(0,70-tail.length)+tail;n++}while(labels.has(candidate));
+   labels.add(candidate);return candidate;
+  }
+  const list=portfolioEntries(root).map(([id,label,body])=>{
+   const same=currentIds.has(id)&&currentIds.get(id)===canonical(body);
+   if(current&&!same){
+    const nextId=(id!=='primary'&&!currentIds.has(id))?id:'table-'+crypto.randomUUID();
+    tables[nextId]={name:uniqueCopyName(label),data:body};inserts++;
+   }
+   return [label,body.teachers.length,body.absences.length,body.covers.length+(body.archivedCovers||[]).length,same?'موجود كما هو':fresh?'استعادة':'إضافة كجدول مستقل'];
+  });
+  const next=fresh?root:{...current,schedulePortfolio:{primaryLabel:cfg.primaryLabel,tables}};
+  if(!validateSchedulePortfolio(next,safeImportData)||!portfolioFits(next))throw Error('لا تتسع كل الجداول هنا. استخدم نسخة من جدول واحد؛ لم يتغير شيء.');
+  const dlg=$('#modal');
+  openModal('معاينة استعادة جميع الجداول',`<div class="notice">${fresh?'الاستعادة تحمّل كل الجداول إلى هذا الجهاز.':'تُضاف الجداول المختلفة دون استبدال أي جدول موجود.'}</div><p class="small muted">${esc(filename)}</p>${table(['الجدول','المعلمون','الغياب','الانتظار الحالي والسابق','العملية'],list.map(row=>'<tr>'+row.map(v=>'<td>'+esc(String(v))+'</td>').join('')+'</tr>').join(''))}${fresh||inserts?`<label><input id="confirmPortfolioRestore" class="check" type="checkbox"> أوافق على ${fresh?'استعادة':'إضافة'} الجداول المعروضة</label>`:'<p>كل الجداول موجودة بنفس البيانات. لا يلزم إجراء.</p>'}`,()=>{
+   if(!fresh&&!inserts)return true;
+   if(!$('#confirmPortfolioRestore').checked)throw Error('حدد الموافقة أولًا');
+   if(fresh){
+    const apply=$('#apply');apply.disabled=true;
+    void deferPeer(async()=>{
+     try{
+      if(localRecord||!localMode.sealed||migrationBusy)throw Error('ظهر جدول على الجهاز قبل الاستعادة؛ أعد المعاينة');
+      await persistLocal(makeLocalState(next,next));
+      dlg.close();displayLocal();sendSaved();toast('استعدت جميع الجداول على الجهاز');
+     }catch(e){$('#modalError').textContent=e.message;apply.disabled=false}
+    });
+    return false;
+   }
+   if(!canChangePortfolio()||(typeof writableHere==='function'&&localRecord?.pending)||JSON.stringify(envelopeFromActive())!==before)throw Error('تغيرت الجداول؛ أعد المعاينة');
+   // Legacy keeps its usual prior-revision snapshot; local persistence retains its existing backups.
+   installScheduleEnvelope(next,portfolioOriginal,portfolioId);save();render();toast('تمت إضافة الجداول دون استبدال الموجود');
+   return true;
+  });
+  $('#apply').textContent=fresh?'استعادة جميع الجداول':inserts?'إضافة الجداول':'إغلاق';
+ }
+
  let portfolioRoot=null,portfolioOriginal=null,portfolioId='primary';
  const portfolioCap=typeof writableHere==='function'?1600000:1499900;
  const portfolioHeadKey='athat-schedule-selected-table-v1';
@@ -116,16 +184,27 @@ export function enhanceSchedulePortfolio(html,local){
  replace("$('#content').innerHTML=({dashboard", "$('#content').innerHTML=portfolioBanner()+({dashboard");
  replace('function resetSeed(){restorePreview(seed,','function resetSeed(){if(portfolioId!==\x27primary\x27)return toast(\x27نسخة الاستيراد الأصلية تخص الجدول الرئيسي.\x27);restorePreview(seed,');
  replace('function restorePreview(next,label){if(!safeImportData(next))', 'function restorePreview(next,label,stored=false){next=scheduleRestoreTarget(next,stored);if(!next)return toast(\x27هذه النسخة لا تحتوي على الجدول المفتوح؛ لم يتغير أي جدول.\x27);if(!safeImportData(next))');
+ replace("openModal('معاينة الاستعادة',", "openModal('معاينة الاستعادة · '+esc(activeScheduleLabel()),");
+ replace("'تحميل نسخة مشفرة','encryptedBackup()','primary'", "'نسخة مشفرة من الجدول المفتوح','encryptedBackup()'");
+ replace("${btn('نسخة مشفرة من الجدول المفتوح','encryptedBackup()')}", "${btn('نسخة مشفّرة لجميع الجداول','downloadAllTables()','primary')}${btn('نسخة مشفرة من الجدول المفتوح','encryptedBackup()')}");
+ replace("'تحميل JSON غير مشفر','backup()'", "'JSON للجدول المفتوح (غير مشفّر)','backup()'");
+ replace("'جداول الذات - نسخة '+new Date().toISOString().slice(0,10)+'.json'", "backupFilename('single','json')");
+ replace("'جداول الذات - '+saudiDate()+'.athat'", "filename");
  replace('الاستعادة تستبدل البيانات الحالية بالكامل.', 'الاستعادة تستبدل الجدول المفتوح فقط. الجداول الأخرى تبقى كما هي.');
  replace('restorePreview(result.data,result.label)', 'restorePreview(result.data,result.label,true)');
  const insert=validateSchedulePortfolio.toString()+'\n'+injectBody(portfolioClient);
  if(local){
+  replace('async function encryptedBackup(payload=data)', "async function encryptedBackup(payload=data,filename=backupFilename(payload?.schedulePortfolio?'all':'single'))");
+  replace('next=await decryptBackup(next);if(next&&!localRecord)', 'next=await decryptBackup(next);if(next?.format===allBackupFormat){reviewPortableTables(next,f.name);return;}if(next&&!localRecord)');
   replace('seed=cleanClone(localRecord.original||localRecord.data);data=cleanClone(localRecord.data);undoStack=[];redoStack=[];generationDraft=null;swap=null;','installScheduleEnvelope(localRecord.data,localRecord.original||localRecord.data);');
   replace('const snapData=cleanClone(data),old=localRecord;', 'const snapData=cleanClone(envelopeFromActive()),old=localRecord;');
   replace('return safeImportData(v)&&bytesIn(v)<=LOCAL_PEER_DATA_CAP', 'return safeImportData(v)&&validateSchedulePortfolio(v,safeImportData)&&bytesIn(v)<=LOCAL_PEER_DATA_CAP');
   replace('  const key=path.at(-1),kind=path[0];','  if(path[0]===\x27schedulePortfolio\x27&&path[1]===\x27tables\x27&&path[3]===\x27data\x27&&path.length===4&&[a,b,c].every(plain)){const nested=reconcileSchedule(a,b,c);if(nested.conflicts){for(const p of nested.conflicts)conflicts.push([...path,...p]);return b;}return nested.data;}\n  const key=path.at(-1),kind=path[0];');
   replace("renderLocalStart();void startLocalSchedule();\n</script>",insert+"\nrenderLocalStart();void startLocalSchedule();\n</script>");
  }else{
+  replace('async function encryptedBackup(){', 'async function encryptedBackup(payload=data,filename=backupFilename()){');
+  replace('key,new TextEncoder().encode(JSON.stringify(data)))', 'key,new TextEncoder().encode(JSON.stringify(payload)))');
+  replace("if(next?.format==='athat-schedule-encrypted-v1')next=await decryptBackup(next);", "if(next?.format==='athat-schedule-encrypted-v1'){next=await decryptBackup(next);if(next?.format===allBackupFormat){reviewPortableTables(next,f.name);return;}}");
   replace("const seed=JSON.parse(","let seed=JSON.parse(");
   replace('const body=JSON.stringify({revision,data});','const body=JSON.stringify({revision,data:envelopeFromActive()});');
   replace("render();\n</script>",insert+"\ninstallScheduleEnvelope(data,seed);render();\n</script>");

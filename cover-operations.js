@@ -1,5 +1,50 @@
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
+ function assignmentGaps(day){
+  if(!Number.isInteger(day)||day<0||day>=data.days.length)return {configured:false,periods:[],missing:0,uncertain:0};
+  const rooms=catalog().classes, map=new Map(rooms.map(c=>[c.code,c])), periods=[];
+  let missing=0,uncertain=0;
+  for(let period=0;period<data.periods;period++){
+   const state=new Map(),slotIndex=day*data.periods+period;
+   for(const t of data.teachers){
+    const s=t.slots[slotIndex];
+    if(!s||!map.has(s.value))continue;
+    if(!s.note)state.set(s.value,2);
+    else if(!state.has(s.value))state.set(s.value,1);
+   }
+   const without=rooms.filter(c=>!state.has(c.code)), review=rooms.filter(c=>state.get(c.code)===1);
+   if(without.length||review.length)periods.push({period,without,review});
+   missing+=without.length;uncertain+=review.length;
+  }
+  return {configured:rooms.length>0,periods,missing,uncertain};
+ }
+ const gapCount=n=>new Intl.NumberFormat('ar-SA',{useGrouping:false}).format(n);
+ function assignmentAlert(selected){
+  const day=Number.isInteger(selected)?selected:dayIndex(saudiDate());
+  const label=data.days[day],g=assignmentGaps(day);
+  const action=btn('تنبيهات الإسناد','openAssignmentAlert('+day+')',g.missing?'primary':'');
+  if(!label)return `<section class="panel assignment-alert"><div class="toolbar"><strong>اليوم ليس ضمن أيام الجدول الدراسي</strong>${action}</div></section>`;
+  if(!g.configured)return `<section class="panel assignment-alert"><div class="toolbar"><strong>أضف فصول المدرسة لتفعيل تنبيه الإسناد</strong>${btn('فتح الفصول',"go('catalog')")}</div></section>`;
+  const message=g.missing?`تنبيه · ${gapCount(g.missing)} حصة بلا إسناد`:g.uncertain?'إسنادات تحتاج مراجعة':'لا توجد حصص بلا إسناد';
+  return `<section id="assignmentAlert" class="panel assignment-alert ${g.missing?'assignment-alert-warn':''}" aria-label="تنبيهات الإسناد"><div class="toolbar"><div><strong>${message} · ${esc(label)}</strong>${g.uncertain?`<small class="muted"> · ${gapCount(g.uncertain)} إسناد غير مؤكد</small>`:''}</div>${action}</div></section>`;
+ }
+ function openAssignmentAlert(day){
+  const d=data.days[day]?day:0;
+  openModal('تنبيهات الإسناد',`<div class="field"><label for="assignmentAlertDay">اليوم الدراسي</label><select id="assignmentAlertDay" onchange="renderAssignmentAlert()">${options(data.days.map((label,i)=>[String(i),label]),String(d))}</select></div><p class="small muted">التنبيه حسب الجدول الأسبوعي، وليس سجل الغياب أو الانتظار. قد تكون بعض الحصص فارغة عمدًا؛ راجعها قبل الإسناد.</p><div id="assignmentAlertDetails" aria-live="polite"></div>${btn('عرض الجدول لهذا اليوم','goToAssignmentAlertDay()')}`,()=>true);
+  $('#apply').textContent='إغلاق';
+  renderAssignmentAlert();
+ }
+ function renderAssignmentAlert(){
+  const g=assignmentGaps(Number($('#assignmentAlertDay').value));
+  const items=rooms=>rooms.length?'<ul>'+rooms.map(c=>'<li>'+esc(classTitle(c))+'</li>').join('')+'</ul>':'—';
+  $('#assignmentAlertDetails').innerHTML=!g.configured?'<p>لا توجد فصول في الجدول. أضفها من المراحل والفصول والمواد.</p>':!g.periods.length?'<div class="notice">كل حصص الفصول مسندة لهذا اليوم.</div>':`<p><strong>${gapCount(g.missing)} حصة بلا إسناد</strong> · ${gapCount(g.uncertain)} إسناد غير مؤكد</p>`+table(['الحصة','بلا إسناد','تحتاج مراجعة'],g.periods.map(({period,without,review})=>`<tr><th>${gapCount(period+1)}<br><small>${esc(periodTime(period))}</small></th><td>${items(without)}</td><td>${items(review)}</td></tr>`).join(''));
+ }
+ function goToAssignmentAlertDay(){
+  const day=$('#assignmentAlertDay').value;
+  $('#modal').close();
+  if(data.days[Number(day)])go('master',day);
+ }
+
  function firstOpenPeriod(date){
   return (data.absences||[]).filter(a=>a.date===date&&Number.isInteger(a.lateFrom)&&a.lateFrom>0&&a.lateFrom<7).reduce((p,a)=>Math.max(p,a.lateFrom),0);
  }
@@ -112,6 +157,9 @@ function edit(html,from,to){
 }
 export function enhanceCoverOperations(html){
  const replace=(a,b)=>{html=edit(html,a,b)};
+ replace('</style></head>', '.assignment-alert{border-inline-start:4px solid #7B936F}.assignment-alert-warn{background:#fff4eb;border-inline-start-color:#a94322;color:#6b2817}.assignment-alert .toolbar{margin-bottom:0;gap:8px 16px;flex-wrap:wrap}.assignment-alert ul,#assignmentAlertDetails ul{margin:0;padding-inline-start:1.1em;text-align:start;min-width:9em}#assignmentAlertDetails .tablewrap{margin-bottom:12px}@media print{.assignment-alert{display:none!important}}</style></head>');
+ replace("</div></section><div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}","</div></section>${assignmentAlert()}<div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}");
+ replace("${legend()}<div class=\"tablewrap\"><table class=\"master\">","${dayFilter!=='all'?assignmentAlert(Number(dayFilter)):btn('تنبيهات الإسناد','openAssignmentAlert('+dayIndex(saudiDate())+')')}${legend()}<div class=\"tablewrap\"><table class=\"master\">");
  replace('function autoPlan(date=absenceDate){','function autoPlan(date=absenceDate){\n const first=firstOpenPeriod(date);');
  replace('  if(task.cover)continue;','  if(task.cover||task.p<first)continue;');
  replace("reason:candidates.length?'البدلاء المتاحون بلغوا الحدود أو أُسندوا إلى حصص أخرى':'لا يوجد بديل متاح ضمن القيود'","reason:''");

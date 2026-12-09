@@ -30,6 +30,18 @@ try{
  const page=await context.newPage(),errors=[], writes=[];
  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.method()!=='GET')writes.push(r.url())});
  await page.goto('http://127.0.0.1:'+server.address().port);
+ await page.evaluate(async()=>{
+  await document.querySelector('.brand-logo img').decode();
+  const original=CanvasRenderingContext2D.prototype.drawImage;
+  window.logoDraws=[];
+  CanvasRenderingContext2D.prototype.drawImage=function(input,...args){
+   if(input instanceof HTMLImageElement)logoDraws.push({src:input.src,x:args[0]});
+   return original.call(this,input,...args);
+  };
+ });
+ const official=await page.locator('.brand-logo img').first().getAttribute('src');
+ assert.equal(await page.locator('.schedule-raw-print-brand img').getAttribute('src'),official);
+
  const btn=(name,root=page)=>root.getByRole('button',{name,exact:true}).first();
  const dlg=page.locator('#modal'),css=()=>page.locator('#schedulePrintOnly');
  const file=async(action,name)=>{
@@ -44,9 +56,14 @@ try{
   await page.evaluate(({kind,date})=>{absenceDate=date;go(kind)}, {kind,date});
   await btn(label).click();
   assert.equal(await dlg.isVisible(),true);
+  await page.evaluate(()=>window.logoDraws=[]);
   assert.equal(await file(()=>btn('تحميل PDF',dlg).click(),kind),n);
+  const drawn=await page.evaluate(()=>window.logoDraws);
+  assert.equal(drawn.length,n);assert.ok(drawn.every(x=>x.src===official&&x.x>=1400));
   await btn('طباعة من المتصفح',dlg).click();
   assert.equal(await css().count(),1);
+  for(const picture of await css().locator('.schedule-paper-brand img').all())assert.equal(await picture.getAttribute('src'),official);
+  assert.ok(await css().locator('.schedule-paper-brand img').count()>0);
   await page.emulateMedia({media:'print'});
   assert.equal(await css().isVisible(),true);assert.equal(await page.locator('.layout').isVisible(),false);
   if(kind==='master'){assert.equal(await css().locator('section').count(),5);await page.pdf({path:path.join(root,'native-master.pdf'),preferCSSPageSize:true});}
@@ -59,6 +76,19 @@ try{
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   tested.push(kind);
  }
+ await page.evaluate(()=>{
+  const sample=data.teachers[0];
+  data.teachers=Array.from({length:74},(_,i)=>({...clone(sample),id:'repeat'+i,name:'معلم الطباعة '+i}));
+  go('master','0');
+ });
+ await btn('طباعة / PDF').click();
+ await btn('طباعة من المتصفح',dlg).click();
+ await page.emulateMedia({media:'print'});
+ assert.equal(await css().isVisible(),true);
+ await page.pdf({path:path.join(root,'native-repeat-logo.pdf'),preferCSSPageSize:true});
+ await page.emulateMedia({media:'screen'});
+ await page.evaluate(()=>document.querySelector('#modal').close());await css().waitFor({state:'detached'});
+ await page.reload();
  await page.evaluate(()=>go('master','0'));
  await btn('طباعة / PDF').click();
  assert.equal(await file(()=>btn('تحميل PDF',dlg).click(),'master-filtered'),2);

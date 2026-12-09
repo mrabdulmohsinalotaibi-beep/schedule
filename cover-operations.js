@@ -1,5 +1,29 @@
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
+ function officialPrintLogo(){
+  const image=document.querySelector('.brand-logo img');
+  if(!image?.src.startsWith('data:image/png;base64,'))throw Error('تعذر العثور على شعار جدول الذات');
+  return image;
+ }
+ function loadedPrintLogo(){
+  const image=officialPrintLogo();
+  if(!image.complete||!image.naturalWidth)throw Error('لم يكتمل تحميل شعار جدول الذات بعد');
+  return image;
+ }
+ async function preparePrintLogo(){
+  const image=officialPrintLogo();
+  if(image.complete&&image.naturalWidth)return;
+  await image.decode();
+  loadedPrintLogo();
+ }
+ function drawPrintLogo(ctx,x,y,size){
+  const image=loadedPrintLogo(),fit=size/Math.max(image.naturalWidth,image.naturalHeight),w=image.naturalWidth*fit,h=image.naturalHeight*fit;
+  ctx.drawImage(image,x+(size-w)/2,y+(size-h)/2,w,h);
+ }
+ function printBrandRow(spec,subtitle){
+  return `<tr><th colspan="${spec.headers.length}" class="schedule-paper-brand"><div class="schedule-paper-lockup"><img src="${esc(loadedPrintLogo().src)}" alt="شعار جدول الذات" width="64" height="64"><div><strong>${esc(data.school)}</strong><br><span>${esc(spec.title)}</span>${subtitle?'<br><small>'+esc(subtitle)+'</small>':''}</div></div></th></tr>`;
+ }
+
  const printableColumns=['الحصة ١','الحصة ٢','الحصة ٣','الحصة ٤','الحصة ٥','الحصة ٦','الحصة ٧'];
  function printGrid(kind){
   const days=data.days, subjects=(slot,fallback='')=>slot?.value?[slot.value,slot.subject||fallback].filter(Boolean).join(' · ')+(slot.note?' *':''):slot?.note?'مراجعة':'—';
@@ -58,8 +82,9 @@ function clientOperations(){
   const L=24,R=W-L,teacherWidth=134,loadWidth=40,grid=R-L,nameLeft=R-teacherWidth,
     slotCount=spec.days.length*spec.periods,slotWidth=(grid-teacherWidth-loadWidth)/Math.max(1,slotCount),y0=72,dayHeight=18,periodHeight=14;
   box(0,0,W,H,'#fff');box(L,17,grid,2.5,'#738c68');
-  text(spec.school||'جدول الذات',R,33,grid,19,'#26372a','bold');text(spec.title,R,52,grid,14,'#26372a','bold');
-  text(spec.summary,L,58,grid*.67,9,'#49594e','','left');
+  drawPrintLogo(ctx,R-44,22,44);
+  text(spec.school||'جدول الذات',R-55,33,grid-55,19,'#26372a','bold');text(spec.title,R-55,52,grid-55,14,'#26372a','bold');
+  text(spec.summary,L,58,grid*.59,9,'#49594e','','left');
   box(L,y0,grid,dayHeight+periodHeight,'#26372a');
   text('المعلّم',R-6,y0+16,teacherWidth-12,11,'#fff','bold');
   text('النصاب',L+loadWidth/2,y0+16,loadWidth-6,9,'#fff','bold','center');
@@ -139,6 +164,8 @@ function clientOperations(){
   const status=$('#printDeskStatus'),spec=printDeskSpec;
   if(!spec||!status)return;
   try{
+   const logo=officialPrintLogo();if(!logo.complete||!logo.naturalWidth)await preparePrintLogo();
+   if(printDeskSpec!==spec||!status.isConnected)return;
    printDeskFile||=pdfCover(spec);
    printDeskUrl||=URL.createObjectURL(printDeskFile);
    const file=printDeskFile,url=printDeskUrl;
@@ -153,8 +180,11 @@ function clientOperations(){
   }catch(e){status.textContent='تعذر إنشاء PDF: '+e.message;}
  }
  function clearSchedulePrint(){document.querySelector('#schedulePrintOnly')?.remove();document.querySelector('#scheduleA3Paper')?.remove();document.body.classList.remove('schedule-printing');}
- function printScheduleNative(spec){
+ async function printScheduleNative(spec){
   if(!spec)return;
+  const dialog=$('#modal'),openAtStart=dialog.open;
+  try{const logo=officialPrintLogo();if(!logo.complete||!logo.naturalWidth)await preparePrintLogo();}catch(e){return toast(e.message);}
+  if(openAtStart&&!dialog.open)return;
   clearSchedulePrint();
   const el=document.createElement('article');el.id='schedulePrintOnly';el.dir='rtl';
   if(spec.paper==='a3'){
@@ -167,7 +197,7 @@ function clientOperations(){
    return;
   }
   const min=spec.widths.reduce((x,y)=>x+y,0);
-  el.innerHTML=reportGroups(spec).map(({rows,subtitle})=>`<section class="schedule-print-page"><h2>${esc(data.school)}</h2><h3>${esc(spec.title)}</h3>${subtitle?'<p>'+esc(subtitle)+'</p>':''}<table><colgroup>${spec.widths.map(n=>'<col style="width:'+100*n/min+'%">').join('')}</colgroup><thead><tr>${spec.headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows.length?rows.map(row=>'<tr>'+row.map(x=>'<td>'+esc(String(x??'—'))+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+spec.headers.length+'">لا توجد بيانات للطباعة</td></tr>'}</tbody></table>${spec.note?'<p>'+esc(spec.note)+'</p>':''}</section>`).join('');
+  el.innerHTML=reportGroups(spec).map(({rows,subtitle})=>`<section class="schedule-print-page"><table><colgroup>${spec.widths.map(n=>'<col style="width:'+100*n/min+'%">').join('')}</colgroup><thead>${printBrandRow(spec,subtitle)}<tr>${spec.headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows.length?rows.map(row=>'<tr>'+row.map(x=>'<td>'+esc(String(x??'—'))+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+spec.headers.length+'">لا توجد بيانات للطباعة</td></tr>'}</tbody></table>${spec.note?'<p>'+esc(spec.note)+'</p>':''}</section>`).join('');
   document.body.append(el);document.body.classList.add('schedule-printing');
   // Keep the print-only DOM until the dialog closes. Safari can fire afterprint early.
   try{el.getBoundingClientRect();window.print()}catch(e){toast('تعذر فتح الطباعة. استخدم تنزيل PDF.');}
@@ -305,7 +335,7 @@ function clientOperations(){
    el.innerHTML=report.rows.length?table(closeoutHeaders,[...report.rows,['الإجمالي',...report.totals]].map(r=>'<tr>'+r.map(x=>'<td>'+esc(String(x))+'</td>').join('')+'</tr>').join('')):'<p>لا توجد حصص انتظار مسجلة في هذه الفترة.</p>';
   }catch(e){el.textContent=e.message}
  }
- function exportCloseout(type){
+ async function exportCloseout(type){
   try{
    const [start,end]=closeoutPeriod(),{rows,totals}=schoolCloseout(start,end);
    const name='تقرير-الانتظار-'+start+'-'+end;
@@ -313,6 +343,7 @@ function clientOperations(){
     const workbook=xlsxWorkbook([[data.school],['تقرير إقفال الانتظار',start,end],closeoutHeaders,...rows,['الإجمالي',...totals],[closeoutNote]],true);
     dl(name+'.xlsx',workbook,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
    }else{
+    const logo=officialPrintLogo();if(!logo.complete||!logo.naturalWidth)await preparePrintLogo();
     const file=pdfCover({rows:[...rows,['الإجمالي',...totals]],title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end,headers:closeoutHeaders,widths:[300,290,280,280,310],name:name+'.pdf',note:'المنفذة جزء من المسندة · التقرير يشمل السجلات المتاحة في الجدول الحالي'});
     downloadScheduleFile(file);
    }
@@ -331,6 +362,10 @@ function edit(html,from,to){
 }
 export function enhanceCoverOperations(html){
  const replace=(a,b)=>{html=edit(html,a,b)};
+ const sourceLogo=html.match(/class="logo brand-logo"><img src="(data:image\/png;base64,[A-Za-z0-9+/=]+)"/)?.[1];
+ if(!sourceLogo)throw Error('Missing official timetable logo');
+ replace('<div class="printonly" id="printHeading"></div>','<div class="schedule-raw-print-brand"><img src="'+sourceLogo+'" alt="شعار جدول الذات" width="52" height="52"><div class="printonly" id="printHeading"></div></div>');
+ replace('</style></head>',".schedule-raw-print-brand{display:none}@media print{.schedule-raw-print-brand{display:flex;align-items:center;justify-content:center;gap:12px}.schedule-raw-print-brand img{width:52px;height:52px;object-fit:contain}.schedule-raw-print-brand #printHeading{margin:0}#schedulePrintOnly th.schedule-paper-brand{background:#fff!important;border:0;border-bottom:2px solid #738c68;padding:0 0 8px;text-align:right}#schedulePrintOnly .schedule-paper-lockup{display:flex;align-items:center;gap:12px;min-height:64px}#schedulePrintOnly .schedule-paper-lockup img{width:64px;height:64px;object-fit:contain}#schedulePrintOnly .schedule-paper-lockup strong{font-size:15px}#schedulePrintOnly .schedule-paper-lockup span{font-size:12px}}</style></head>");
  const nativeOnly='window.print()';
  const changed=html.split("'"+nativeOnly+"'").length-1;
  if(changed!==5)throw Error('Printing view changed');
@@ -359,8 +394,10 @@ export function enhanceCoverOperations(html){
  replace("/Subtype /Image /Width 1600 /Height 1130 /ColorSpace","/Subtype /Image /Width '+pxW+' /Height '+pxH+' /ColorSpace");
  replace("842 0 0 595 0 0 cm", "'+pageW+' 0 0 '+pageH+' 0 0 cm");
  replace("[headers,...chunks[pg]].entries()","[headers,...chunks[pg].rows].entries()");
- replace("ctx.fillText('بيان حصص الانتظار',1530,124);","ctx.fillText(report?.title||'بيان حصص الانتظار',1530,124);");
- replace("ctx.fillText('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||''),1530,163);","ctx.fillText((chunks[pg].subtitle??report?.subtitle)||('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||'')),1530,163);");
+ replace("ctx.fillText(data.school,1530,76,1450);","drawPrintLogo(ctx,1415,48,115);ctx.fillText(data.school,1383,76,1300);");
+ replace("function shareCoverPDF(download=false){try{const file=pdfCover();","function shareCoverPDF(download=false){try{const logo=officialPrintLogo();if(!logo.complete||!logo.naturalWidth)await preparePrintLogo();const file=pdfCover();");
+ replace("ctx.fillText('بيان حصص الانتظار',1530,124);","ctx.fillText(report?.title||'بيان حصص الانتظار',1383,124,1300);");
+ replace("ctx.fillText('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||''),1530,163);","ctx.fillText((chunks[pg].subtitle??report?.subtitle)||('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||'')),1383,163,1300);");
  replace("const widths=[160,350,350,400,200],right=1530,headers=['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];","const widths=report?.widths||[160,350,350,400,200],right=1530,headers=report?.headers||['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];if(widths.length!==headers.length)throw Error('تعذر مطابقة أعمدة التقرير');");
  replace("ctx.fillText(String(row[j]||'—'),x-14,y+36,widths[j]-25);","ctx.font=(ri===0?'bold ':'')+'22px Arial';const raw=String(row[j]??'—'),room=widths[j]-18;const words=raw.split(/\\s+/);const lines=[];let line='';for(const word of words){const candidate=line?line+' '+word:word;if(line&&ctx.measureText(candidate).width>room){lines.push(line);line=word;}else line=candidate;}if(line)lines.push(line);if(lines.length>2)lines.splice(1,lines.length-1,lines.slice(1).join(' '));for(let k=0;k<lines.length;k++)ctx.fillText(lines[k],x-9,y+(lines.length===1?35:24+23*k),room);");
  replace("ctx.fillText('مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',","ctx.fillText(report?.note||'مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',");

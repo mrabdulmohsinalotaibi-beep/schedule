@@ -11,6 +11,7 @@ let auth;
 await m.link(p=>{
   if(p==='cloudflare:workers')return new vm.SyntheticModule(['DurableObject'],function(){this.setExport('DurableObject',class{})},{context:ctx});
   if(p.includes('own-login'))return auth=new vm.SourceTextModule(fs.readFileSync('own-login.js','utf8'),{context:ctx});
+  if(p.includes("schedule-portfolio"))return new vm.SourceTextModule(fs.readFileSync("schedule-portfolio.js","utf8"),{context:ctx});
   if(p.includes("cover-operations"))return new vm.SourceTextModule(fs.readFileSync("cover-operations.js","utf8"),{context:ctx});
   if(p==="./ui.js"||p==="./ui-legacy.js")return new vm.SourceTextModule(fs.readFileSync(p,"utf8"),{context:ctx});
   throw Error('Unexpected fixture import: '+p);

@@ -17,7 +17,8 @@ function createSchedulePeerSync({onPeer,onMessage}){
 const localMode=`);
 const legacyUI=JSON.parse(readFileSync('ui-legacy.js','utf8').trim().slice(15).replace(/;$/,''));
 const ops=readFileSync('cover-operations.js','utf8').replace('export function enhanceCoverOperations','function enhanceCoverOperations');
-const src=readFileSync('worker.js','utf8').replace(/^import .*cover-operations\.js';/m,()=>ops).replace(/^import .*own-login\.js';/m,'const ownAuthDO=()=>{},ownLoginEnabled=()=>false,ownLoginRoute=()=>null,connectOwnLogin=()=>null,ownScope=()=>false;').replace("import UI from './ui.js';",'const UI='+JSON.stringify(html)+';').replace("import LEGACY_UI from './ui-legacy.js';",'const LEGACY_UI='+JSON.stringify(legacyUI)+';').replace("import { DurableObject } from 'cloudflare:workers';","class DurableObject{}").replace("const HOST='schedule.athat.app'","const HOST='127.0.0.1'");
+const portfolio=readFileSync('schedule-portfolio.js','utf8').replaceAll('export function ','function ');
+const src=readFileSync('worker.js','utf8').replace(/^import .*schedule-portfolio\.js';/m,()=>portfolio).replace(/^import .*cover-operations\.js';/m,()=>ops).replace(/^import .*own-login\.js';/m,'const ownAuthDO=()=>{},ownLoginEnabled=()=>false,ownLoginRoute=()=>null,connectOwnLogin=()=>null,ownScope=()=>false;').replace("import UI from './ui.js';",'const UI='+JSON.stringify(html)+';').replace("import LEGACY_UI from './ui-legacy.js';",'const LEGACY_UI='+JSON.stringify(legacyUI)+';').replace("import { DurableObject } from 'cloudflare:workers';","class DurableObject{}").replace("const HOST='schedule.athat.app'","const HOST='127.0.0.1'");
 const kp=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const jwk={...await crypto.subtle.exportKey('jwk',kp.publicKey),kid:'fixture-key'};
 const native=globalThis.fetch;globalThis.fetch=(input,init)=>String(input).endsWith('/cdn-cgi/access/certs')?Promise.resolve(Response.json({keys:[jwk]})):native(input,init);
@@ -85,6 +86,21 @@ try{
   await Promise.all([a,b].map(p=>p.evaluate(()=>sendSaved())));
   await Promise.all([a,b].map(p=>p.waitForFunction(()=>data.teachers[0].slots[5].value==='1/1'&&data.teachers[0].slots[6].value==='1/2')));
  }
+
+ await a.getByRole('button',{name:'إدارة الجداول',exact:true}).click();
+ await a.getByRole('button',{name:'+ جدول جديد',exact:true}).click();
+ await a.locator('#portfolioName').fill('جدول تجريبي مستقل');
+ await a.locator('#apply').click();
+ const other=await a.evaluate(()=>portfolioId);
+ await b.waitForFunction(id=>Boolean(localRecord.data.schedulePortfolio?.tables[id]),other);
+ assert.equal(await b.evaluate(()=>portfolioId),'primary');
+ await a.evaluate(()=>commit('تعديل اختبار معزول',()=>{data.teachers[0].slots[2].value='2/2'}));
+ await b.waitForFunction(id=>localRecord.data.schedulePortfolio?.tables[id].data.teachers[0].slots[2].value==='2/2',other);
+ assert.equal(await b.evaluate(()=>data.teachers[0].slots[2].value),'');
+ await b.evaluate(id=>chooseSchedulePortfolio(id),other);
+ assert.equal(await b.evaluate(()=>data.teachers[0].slots[2].value),'2/2');
+ assert.equal(await b.evaluate(()=>data.covers.length),0);
+ await b.evaluate(()=>chooseSchedulePortfolio('primary'));
  // Disconnect A and prove B opens solely from its own local persisted copy.
  await a.close();await b.reload();await b.locator('.hero-actions').waitFor();assert.equal(await b.evaluate(()=>data.school),'مدرسة بعد اختبار المزامنة');
  assert.equal(await b.evaluate(()=>data.archivedCovers[0].id),'previous-term');

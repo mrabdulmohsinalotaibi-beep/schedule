@@ -1,9 +1,10 @@
+import {enhanceSchedulePortfolio,validateSchedulePortfolio} from './schedule-portfolio.js';
 import {enhanceCoverOperations} from './cover-operations.js';
 import {ownAuthDO,ownLoginEnabled,ownLoginRoute,connectOwnLogin,ownScope} from './own-login.js';
 import UI from './ui.js';
 import LEGACY_UI from './ui-legacy.js';
 import { DurableObject } from 'cloudflare:workers';
-const opsUI=enhanceCoverOperations(UI), opsLegacyUI=enhanceCoverOperations(LEGACY_UI);
+const opsUI=enhanceSchedulePortfolio(enhanceCoverOperations(UI),true), opsLegacyUI=enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false);
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json=(v,status=200)=>Response.json(v,{status,headers});
@@ -75,7 +76,7 @@ export class ScheduleStore extends DurableObject{
  }
  if(req.method==='GET'){const row=this.sql.exec('SELECT revision,data,original FROM schedule WHERE id=1').toArray()[0];return row?json({revision:row.revision,data:JSON.parse(row.data),original:JSON.parse(row.original)}):json({error:'legacy schedule unavailable'},404);}
  if(req.method==='PUT'){let payload;try{const raw=await req.text();if(new TextEncoder().encode(raw).length>1500000)return json({error:'too large'},413);payload=JSON.parse(raw)}catch{return json({error:'invalid'},400)}
- if(!payload||!Number.isInteger(payload.revision)||payload.revision<0||!valid(payload.data))return json({error:'invalid'},400);
+ if(!payload||!Number.isInteger(payload.revision)||payload.revision<0||(!valid(payload.data)||!validateSchedulePortfolio(payload.data,valid)))return json({error:'invalid'},400);
  
  return this.storage.transactionSync(()=>{if(this.migration())return json({error:'local storage only'},410);const row=this.sql.exec('SELECT revision,data FROM schedule WHERE id=1').one();if(row.revision!==payload.revision)return json({error:'conflict'},409);
  const now=new Date(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);

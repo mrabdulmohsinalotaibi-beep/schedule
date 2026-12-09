@@ -1,7 +1,7 @@
 import {enhanceHijriDates} from './schedule-hijri.js';
 import {enhanceSchedulePortfolio,validateSchedulePortfolio} from './schedule-portfolio.js';
 import {enhanceCoverOperations} from './cover-operations.js';
-import {ownAuthDO,ownLoginEnabled,ownLoginRoute,connectOwnLogin,ownScope} from './own-login.js';
+import {ownAuthDO,ownLoginEnabled,ownLoginRoute,connectOwnLogin,ownScope,linkedOwnerScope} from './own-login.js';
 import UI from './ui.js';
 import LEGACY_UI from './ui-legacy.js';
 import { DurableObject } from 'cloudflare:workers';
@@ -16,11 +16,16 @@ let jwks=null,until=0;
 async function authenticated(req,env){
  try{const token=req.headers.get('Cf-Access-Jwt-Assertion');if(!token||token.length>20000)return false;
  const p=token.split('.');if(p.length!==3)return false;const h=parse(p[0]),c=parse(p[1]),now=Math.floor(Date.now()/1000);
- if(h.alg!=='RS256'||typeof h.kid!=='string'||c.iss!==ISS||!Array.isArray(c.aud)||!c.aud.includes(env.ACCESS_AUD)||typeof c.exp!=='number'||c.exp<=now||(c.nbf&&c.nbf>now)||String(c.email||'').toLowerCase()!==env.OWNER_EMAIL)return false;
+ if(h.alg!=='RS256'||typeof h.kid!=='string'||c.iss!==ISS||!Array.isArray(c.aud)||!c.aud.includes(env.ACCESS_AUD)||typeof c.exp!=='number'||c.exp<=now||(c.nbf&&c.nbf>now)||!c.email||c.email.length>254)return false;
+ const email=typeof c.email==='string'?c.email.toLowerCase():'';
+ const additional=email!==env.OWNER_EMAIL;
+ if(additional&&(!env.ACCESS_UNIFIED_OWNER_EMAIL||email!==env.ACCESS_UNIFIED_OWNER_EMAIL))return false;
  if(!jwks||Date.now()>until||!jwks.some(k=>k.kid===h.kid)){const res=await fetch(ISS+'/cdn-cgi/access/certs');if(!res.ok)return false;jwks=(await res.json()).keys;until=Date.now()+300000;}
  const key=jwks.find(k=>k.kid===h.kid&&k.kty==='RSA');if(!key)return false;
  const pub=await crypto.subtle.importKey('jwk',key,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
- if(typeof c.sub!=='string'||!c.sub||c.sub.length>160||!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',pub,dec(p[2]),new TextEncoder().encode(p[0]+'.'+p[1])))return false;return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ISS+'|'+c.sub))),b=>b.toString(16).padStart(2,'0')).join('');
+ if(typeof c.sub!=='string'||!c.sub||c.sub.length>160||!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',pub,dec(p[2]),new TextEncoder().encode(p[0]+'.'+p[1])))return false;
+ if(additional)return await linkedOwnerScope(env);
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ISS+'|'+c.sub))),b=>b.toString(16).padStart(2,'0')).join('');
  }catch{return false;}
 }
 function valid(x){return x&&x.version===1&&Array.isArray(x.days)&&x.days.length===5&&x.periods===7&&Array.isArray(x.teachers)&&x.teachers.length<=500&&x.teachers.every(t=>typeof t.id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(t.id)&&typeof t.name==='string'&&Array.isArray(t.slots)&&t.slots.length===35&&t.slots.every(s=>s&&typeof s.value==='string'&&typeof s.note==='string'))&&new Set(x.teachers.map(t=>t.id)).size===x.teachers.length&&Array.isArray(x.absences)&&x.absences.every(a=>a&&/^[a-zA-Z0-9_-]{1,128}$/.test(a.id)&&/^[a-zA-Z0-9_-]{1,128}$/.test(a.t)&&typeof a.date==='string')&&Array.isArray(x.covers)&&x.covers.every(c=>c&&/^[a-zA-Z0-9_-]{1,128}$/.test(c.id)&&/^[a-zA-Z0-9_-]{1,128}$/.test(c.t)&&/^[a-zA-Z0-9_-]{1,128}$/.test(c.sub)&&Number.isInteger(c.p)&&c.p>=0&&c.p<7&&typeof c.date==='string')&&Array.isArray(x.history)&&x.settings&&typeof x.school==='string'}

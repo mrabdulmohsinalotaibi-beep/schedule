@@ -4,7 +4,10 @@ import vm from 'node:vm';
 const base='https://schedule.athat.app';
 let time=1700000000000, sent=[], scheduleReads=0;
 class MockDate extends Date{static now(){return time;}}
-const ctx=vm.createContext({Request,Response,URL,Blob,TextEncoder,TextDecoder,atob,crypto,Date:MockDate});
+const keys=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+const jwk={...await crypto.subtle.exportKey('jwk',keys.publicKey),kid:'unit-test-only'};
+const issuer='https://curly-bonus-2d13.cloudflareaccess.com';
+const ctx=vm.createContext({Request,Response,URL,Blob,TextEncoder,TextDecoder,atob,crypto,Date:MockDate,fetch:async url=>{assert.equal(url,issuer+'/cdn-cgi/access/certs');return Response.json({keys:[jwk]});}});
 const code=fs.readFileSync('worker.js','utf8');
 const m=new vm.SourceTextModule(code,{context:ctx});
 let auth;
@@ -34,8 +37,29 @@ assert.equal((await request('/login/workspace/api/local-migration')).status,403)
 assert.equal(scheduleReads,0);
 assert.match(await (await request('/login')).text(),/ربط حسابي الحالي/);
 const scope='3'.repeat(64);
+env.ACCESS_AUD='schedule-app-test';
+env.ACCESS_UNIFIED_OWNER_EMAIL='new@example.test';
+async function access(email,over={},path='/'){
+ const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+ const header=enc({alg:'RS256',kid:jwk.kid});
+ const data=enc({email,iss:issuer,aud:[env.ACCESS_AUD],exp:Math.floor(time/1000)+3600,sub:'signed-test-'+email,...over});
+ const sig=Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',keys.privateKey,Buffer.from(header+'.'+data))).toString('base64url');
+ return m.namespace.default.fetch(new Request(base+path,{headers:{'Cf-Access-Jwt-Assertion':header+'.'+data+'.'+sig}}),env);
+}
+assert.equal((await access(env.ACCESS_UNIFIED_OWNER_EMAIL)).status,403);
+assert.equal((await access(env.ACCESS_UNIFIED_OWNER_EMAIL,{},'/connect-login')).status,403);
+
 assert.equal((await auth.namespace.connectOwnLogin(env,scope)).status,200);
 assert.equal((await auth.namespace.connectOwnLogin(env,'4'.repeat(64))).status,409);
+assert.equal((await access('third@example.test')).status,403);
+assert.equal((await access(env.ACCESS_UNIFIED_OWNER_EMAIL,{aud:['another-app']})).status,403);
+assert.equal((await access(env.ACCESS_UNIFIED_OWNER_EMAIL,{exp:Math.floor(time/1000)-10})).status,403);
+const shared=await access(env.ACCESS_UNIFIED_OWNER_EMAIL.toUpperCase());
+assert.equal(shared.status,200);assert.match(await shared.text(),new RegExp(scope));
+const oldAccess=await access(env.OWNER_EMAIL);
+assert.equal(oldAccess.status,200);assert.doesNotMatch(await oldAccess.text(),new RegExp(scope));
+assert.equal(await store.get('ownerScope'),scope);
+
 const page=await request('/login');assert.match(await page.text(),/إرسال رمز الدخول/);
 assert.match(page.headers.get('Set-Cookie'),/Secure; HttpOnly; SameSite=Strict/);
 const flow=page.headers.get('Set-Cookie').split(';')[0];

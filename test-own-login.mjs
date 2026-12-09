@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const base='https://schedule.athat.app';
+let time=1700000000000, sent=[], scheduleReads=0;
+class MockDate extends Date{static now(){return time;}}
+const ctx=vm.createContext({Request,Response,URL,Blob,TextEncoder,TextDecoder,atob,crypto,Date:MockDate});
+const code=fs.readFileSync('worker.js','utf8');
+const m=new vm.SourceTextModule(code,{context:ctx});
+let auth;
+const html='<html><a href="/local">local</a><script>fetch(\'/api/local-migration\');fetch(\'/api/peer-signal\')</script>__PRIVATE_MODE__</html>';
+await m.link(p=>{
+  if(p==='cloudflare:workers')return new vm.SyntheticModule(['DurableObject'],function(){this.setExport('DurableObject',class{})},{context:ctx});
+  if(p.includes('own-login'))return auth=new vm.SourceTextModule(fs.readFileSync('own-login.js','utf8'),{context:ctx});
+  return new vm.SourceTextModule('export default '+JSON.stringify(html),{context:ctx});
+});
+await m.evaluate();
+const mem=new Map(), store={
+ async get(k){return structuredClone(mem.get(k));},async put(k,v){mem.set(k,structuredClone(v));},
+ async delete(k){for(const a of Array.isArray(k)?k:[k])mem.delete(a);},
+ async list({prefix,limit}){return new Map([...mem].filter(([k])=>k.startsWith(prefix)).slice(0,limit));}
+};
+let queue=Promise.resolve();store.transaction=function(fn){const p=queue.then(()=>fn(this));queue=p.catch(()=>{});return p;};
+const env={OWNER_EMAIL:'owner@example.test',OTP_MAC_KEY:'a'.repeat(64),OTP_FROM:'sender@example.test',OTP_EMAIL:{async send(v){sent.push(v)}},SCHEDULE:{idFromName:x=>x,get:name=>name==='owner-login-v1'?{fetch:r=>auth.namespace.ownAuthDO(store,r,env)}:{async fetch(r){scheduleReads++;const p=new URL(r.url).pathname;if(p==='/api/local-migration')return Response.json({sealed:true});if(p==='/api/peer-signal')return Response.json({ok:true});throw Error(p);}}}};
+function request(path,{payload,cookie,origin=base}={}){const headers={};if(cookie)headers.Cookie=cookie;if(payload!==undefined){headers.Origin=origin;headers['Content-Type']='application/json';}return m.namespace.default.fetch(new Request(base+path,{method:payload===undefined?'GET':'POST',headers,body:payload===undefined?undefined:JSON.stringify(payload)}),env);}
+assert.equal((await request('/')).status,403);
+assert.equal((await request('/connect-login')).status,403);
+assert.equal((await request('/login/workspace')).status,303);
+assert.equal((await request('/login/workspace/api/local-migration')).status,403);
+assert.equal(scheduleReads,0);
+assert.match(await (await request('/login')).text(),/ربط حسابي الحالي/);
+const scope='3'.repeat(64);
+assert.equal((await auth.namespace.connectOwnLogin(env,scope)).status,200);
+assert.equal((await auth.namespace.connectOwnLogin(env,'4'.repeat(64))).status,409);
+const page=await request('/login');assert.match(await page.text(),/إرسال رمز الدخول/);
+assert.match(page.headers.get('Set-Cookie'),/Secure; HttpOnly; SameSite=Strict/);
+const flow=page.headers.get('Set-Cookie').split(';')[0];
+assert.equal((await request('/login/request',{cookie:flow,payload:{email:'other@example.test'}})).status,200);
+assert.equal(sent.length,0);
+assert.equal((await request('/login/request',{cookie:flow,payload:{email:env.OWNER_EMAIL},origin:'https://example.test'})).status,403);
+assert.equal((await request('/login/request',{cookie:flow,payload:{email:env.OWNER_EMAIL}})).status,200);
+assert.equal(sent.length,1);assert.equal(sent[0].to,env.OWNER_EMAIL);
+const otp=sent[0].text.match(/\d{6}/)[0];
+assert.equal((await request('/login/request',{cookie:flow,payload:{email:env.OWNER_EMAIL}})).status,429);
+const otherPage=await request('/login');const flow2=otherPage.headers.get('Set-Cookie').split(';')[0];
+assert.equal((await request('/login/verify',{cookie:flow2,payload:{code:otp}})).status,401);
+const verified=await request('/login/verify',{cookie:flow,payload:{code:otp}});assert.equal(verified.status,200);
+const token=verified.headers.get('Set-Cookie').split(';')[0];assert.deepEqual(await verified.json(),{ok:true});
+assert.equal((await request('/login/verify',{cookie:flow,payload:{code:otp}})).status,401);
+const view=await request('/login/workspace',{cookie:token});assert.equal(view.status,200);const viewBody=await view.text();assert.match(viewBody,new RegExp(scope));assert.match(viewBody,/\/login\/workspace\/api\/peer-signal/);assert.match(viewBody,/\/login\/workspace\/local/);
+assert.equal((await request('/login/workspace/api/peer-signal',{cookie:token,payload:{}})).status,200);
+assert.equal((await request('/login/workspace/api/peer-signal',{cookie:token,payload:{},origin:'https://example.test'})).status,403);
+assert.equal((await request('/login/signout',{cookie:token,payload:{},origin:'https://example.test'})).status,403);
+assert.equal((await request('/login/signout',{cookie:token,payload:{}})).status,200);
+assert.equal((await request('/login/workspace',{cookie:token})).status,303);
+time+=65000;assert.equal((await request('/login/request',{cookie:flow,payload:{email:env.OWNER_EMAIL}})).status,200);
+const otp2=sent.at(-1).text.match(/\d{6}/)[0],bad=otp2==='111111'?'000000':'111111';
+for(let i=0;i<5;i++)assert.equal((await request('/login/verify',{cookie:flow,payload:{code:bad}})).status,401);
+assert.equal((await request('/login/verify',{cookie:flow,payload:{code:otp2}})).status,401);
+time+=65000;await request('/login/request',{cookie:flow,payload:{email:env.OWNER_EMAIL}});
+time+=601000;assert.equal((await request('/login/verify',{cookie:flow,payload:{code:sent.at(-1).text.match(/\d{6}/)[0]}})).status,401);
+console.log('PASS — exact owner, linkage, rate limits, one-time and expiring OTP, scope continuity, sessions and CSRF. Synthetic mail only.');

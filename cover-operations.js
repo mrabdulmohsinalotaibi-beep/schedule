@@ -1,3 +1,4 @@
+import {attendanceLetterAssets} from './attendance-letter-assets.js';
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
  function attendanceRecords(){return Object.values(data.attendanceIncidents||{}).filter(x=>x&&typeof x==='object'&&typeof x.id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(x.id))}
@@ -64,68 +65,143 @@ function clientOperations(){
  function attendanceJournal(date=absenceDate){
   const rows=attendanceRecords().filter(x=>x.date===date).sort((a,b)=>String(b.at).localeCompare(String(a.at)));
   const body=rows.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.kind==='withdrawal'?'حادثة انسحاب · غير محتسبة':incidentType(x))+'</td><td>'+esc(x.p==null?'الدوام':'الحصة '+(x.p+1)+(x.delay?' · '+x.delay+' د':''))+'</td><td>'+esc(x.kind==='withdrawal'?(x.replacement?'أُعيد الإسناد إلى '+x.replacement:'لم يُسند بديل عند الرصد'):'موثقة')+'</td><td>'+btn('فتح الإفادة','openAttendanceLetter('+JSON.stringify(x.id).replace(/"/g,"'")+')')+'</td></tr>').join('');
-  return '<section class="panel" id="attendanceJournal"><h2>وقائع الحصص والانتظار</h2><p class="small muted">وقائع '+esc(date)+' · لا تُحسب واقعة الانسحاب حصة انتظار للمعلم.</p>'+table(['المعلم','الواقعة','الموضع','الإجراء التشغيلي','الإفادة'],body)+'</section>';
+  return '<section class="panel" id="attendanceJournal"><h2>وقائع الحصص والانتظار</h2><p class="small muted">وقائع '+esc(attendanceDateLabel(date))+' · لا تُحسب واقعة الانسحاب حصة انتظار للمعلم.</p>'+table(['المعلم','الواقعة','الموضع','الإجراء التشغيلي','الإفادة'],body)+'</section>';
+ }
+
+ function attendanceDateLabel(iso){
+  return typeof hijriDate==='function'?hijriDate(iso):'—';
+ }
+ function attendanceFileDate(iso){
+  return typeof hijriFileDate==='function'?hijriFileDate(iso):'تاريخ';
+ }
+ function attendanceLetterSubject(x){
+  return {delay:'التأخر عن دخول حصة دراسية','no-entry':'عدم دخول حصة دراسية',withdrawal:'عدم تنفيذ حصة انتظار',absence:'الغياب عن الدوام'}[x.kind]||'واقعة دوام مدرسي';
+ }
+ function educationLetterRegion(){
+  if(typeof data.settings?.educationRegion==='string'&&data.settings.educationRegion.trim())return data.settings.educationRegion.trim().slice(0,80);
+  const name=String(data.school||'').replace(/\s+/g,' ').trim();
+  return /^(?:مدرسة )?(?:العلاء بن الحضرمي المتوسطة|متوسطة العلاء بن الحضرمي)(?: بمكة المكرمة)?$/.test(name)?'مكة المكرمة':'';
+ }
+ function attendanceLetterHeader(x){
+  const region=educationLetterRegion();
+  return {rows:['المملكة العربية السعودية','وزارة التعليم','الإدارة العامة للتعليم'+(region?(region.startsWith('المنطقة ')?' ب'+region:' بمنطقة '+region):''),data.school||'اسم المدرسة'],prefix:'نموذج إفادة عن',subject:attendanceLetterSubject(x),draft:'مسودة للمراجعة والاعتماد'};
+ }
+ function attendanceHeaderPreview(x){
+  const h=attendanceLetterHeader(x);return '<div class="attendance-letter-head" dir="rtl" aria-label="ترويسة الخطاب">'+
+   '<div class="attendance-letter-school">'+h.rows.map((v,i)=>i===3?'<strong>'+esc(v)+'</strong>':'<span>'+esc(v)+'</span>').join('')+'</div>'+
+   '<img id="attendanceOfficialMark" src="'+attendanceLetterAssets.moe+'" alt="شعار وزارة التعليم" width="90" height="69">'+
+   '<div class="attendance-letter-title"><strong>'+esc(h.prefix)+'</strong><strong>'+esc(h.subject)+'</strong><small>'+esc(h.draft)+'</small></div></div>'+
+   (educationLetterRegion()?'':'<p class="small muted">لإضافة اسم المنطقة إلى الترويسة: الإعدادات ← منطقة إدارة التعليم.</p>');
  }
  function attendanceNotice(x){
-  return 'السلام عليكم أ. '+x.name+'، نأمل مراجعة إدارة المدرسة للإفادة بشأن '+incidentType(x)+' في '+x.date+(x.p==null?'':'، الحصة '+(x.p+1))+(x.delay?' (مدة التأخر '+x.delay+' دقيقة)':'')+'. شكرًا، إدارة '+data.school+'.';
+  return 'السلام عليكم أ. '+x.name+'، نأمل مراجعة إدارة المدرسة للإفادة بشأن '+incidentType(x)+' في '+attendanceDateLabel(x.date)+(x.p==null?'':'، الحصة '+(x.p+1))+(x.delay?' (مدة التأخر '+x.delay+' دقيقة)':'')+'. شكرًا، إدارة '+data.school+'.';
  }
  function openAttendanceLetter(key){
   const x=attendanceRecords().find(k=>k.id===key);if(!x)return toast('الواقعة غير موجودة.');
   const phone=phoneNumber(getT(x.tid)?.phone);
-  const subject=x.kind==='absence'?'مساءلة غياب · مسودة':'طلب إفادة عن '+incidentType(x);
+  const encoded=JSON.stringify(key).replace(/"/g,"'");
   const result=x.kind==='withdrawal'?'<p class="notice">حادثة انسحاب محفوظة ولم تُحتسب حصة انتظار للمعلم. '+(x.replacement?'أُعيد إسناد الحصة إلى '+esc(x.replacement)+'.':'لم يُسند بديل عند الرصد؛ راجع قائمة الانتظار.')+'</p>':'';
-  openModal(subject,'<p><strong>'+esc(x.name)+'</strong> · '+esc(x.date)+(x.delay?' · '+x.delay+' دقيقة':'')+'</p>'+result+
-   '<p class="small muted">راجع الخطاب واطبعه لاعتماد المدرسة. مسودة الرسالة لا تُرسل تلقائيًا.</p>'+
+  openModal('معاينة خطاب الإفادة',attendanceHeaderPreview(x)+'<p><strong>'+esc(x.name)+'</strong> · '+esc(attendanceDateLabel(x.date))+(x.delay?' · '+x.delay+' دقيقة':'')+'</p>'+result+
+   '<p class="small muted">راجع الخطاب قبل اعتماده داخل المدرسة. مسودة الرسالة لا تُرسل تلقائيًا.</p>'+
    '<div class="field"><label for="attendanceSms">نص التنبيه</label><textarea id="attendanceSms" maxlength="500" rows="4">'+esc(attendanceNotice(x))+'</textarea></div>'+
-   '<div class="field"><label for="letterSchoolMark">شعار وزارة التعليم من قالب المدرسة المعتمد (اختياري)</label><input id="letterSchoolMark" type="file" accept="image/png,image/jpeg"><small id="letterSchoolMarkStatus">يُستخدم لهذه النسخة فقط؛ بدون رفع إلى الموقع.</small></div>'+
-   '<div class="actions">'+btn('تنزيل خطاب PDF','downloadAttendanceLetter('+JSON.stringify(key).replace(/"/g,"'")+')','primary')+
+   '<div class="actions">'+btn('تنزيل خطاب PDF','downloadAttendanceLetter('+encoded+')','primary')+btn('طباعة الخطاب','printAttendanceLetter('+encoded+')')+
    (phone?'<a id="attendanceSmsLink" class="button" href="sms:+'+phone+'" onclick="this.href=\'sms:+'+phone+'?body=\'+encodeURIComponent(document.querySelector(\'#attendanceSms\').value)">فتح الرسائل النصية</a>':'<span class="muted">لا يوجد رقم جوال صالح في ملف المعلم.</span>')+
    btn('نسخ نص التنبيه','copyAttendanceSms()')+'</div>',()=>true);
-  $('#apply').textContent='إغلاق';
+  $('#apply').textContent='إغلاق';$('#modal').addEventListener('close',clearSchedulePrint,{once:true});
  }
  async function copyAttendanceSms(){
   const field=$('#attendanceSms');if(!field)return;
   try{await navigator.clipboard.writeText(field.value);toast('تم نسخ نص التنبيه.');}catch{field.focus();field.select();toast('تم تحديد النص؛ انسخه من قائمة جهازك.');}
  }
+ const aLetterFont='"ATHAT Letter Arabic", "Noto Naskh Arabic", Arial';
+ async function prepareAttendanceLetter(){
+  const logo=$('#attendanceOfficialMark');
+  if(!logo)throw Error('أعد فتح معاينة الخطاب.');
+  await Promise.all([logo.decode(),preparePrintLogo(),document.fonts.load('400 28px "ATHAT Letter Arabic"','وزارة التعليم'),document.fonts.load('700 30px "ATHAT Letter Arabic"','وزارة التعليم')]);
+  if(!logo.isConnected||!logo.naturalWidth)throw Error('أعد فتح معاينة الخطاب.');
+  return logo;
+ }
  function paintAttendanceLetter(x,schoolMark){
   const W=1240,H=1754,cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');if(!ctx)throw Error('تعذّر تجهيز الخطاب');
   ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);ctx.direction='rtl';ctx.textAlign='right';
-  const ink='#26372a',muted='#556457',color='#79906e';
-  const text=(v,y,sz=32,cl=ink,xpos=1135)=>{ctx.fillStyle=cl;ctx.font=sz+'px Arial';ctx.fillText(String(v),xpos,y,1030);};
-  const wrap=(v,y,sz=31)=>{ctx.font=sz+'px Arial';let cur='';for(const token of v.replace(/\s+/g,' ').split(' ')){const next=cur?cur+' '+token:token;if(cur&&ctx.measureText(next).width>1020){text(cur,y,sz);y+=49;cur=token}else cur=next;}if(cur){text(cur,y,sz);y+=49;}return y;};
+  const ink='#242724',muted='#536051',color='#718569',L=105,R=1135,BW=R-L,rh=attendanceLetterHeader(x);
+  const font=(sz,b)=>{ctx.font=(b?'700 ':'400 ')+sz+'px '+aLetterFont;};
+  const text=(v,y,sz=34,cl=ink,xpos=R,w=BW,align='right',bold=false)=>{
+   ctx.textAlign=align;ctx.fillStyle=cl;font(sz,bold);ctx.fillText(String(v),xpos,y,w);
+  };
+  const lines=(v,max,sz,bold=false)=>{
+   font(sz,bold);const out=[];let cur='';
+   for(let token of String(v).trim().split(/\s+/)){
+    const next=cur?cur+' '+token:token;
+    if(cur&&ctx.measureText(next).width>max){out.push(cur);cur='';}
+    if(ctx.measureText(token).width>max){
+     let fragment='';
+     for(const ch of token){if(fragment&&ctx.measureText(fragment+ch).width>max){out.push(fragment);fragment='';}fragment+=ch;}
+     token=fragment;
+    }
+    if(token)cur+=(cur?' ':'')+token;
+   }
+   if(cur)out.push(cur);return out;
+  };
+  const wrap=(v,y,sz=34,leading=45)=>{for(const line of lines(v,BW-10,sz)){text(line,y,sz);y+=leading;}return y;};
+  const cols=365;
+  let hy=101;
+  rh.rows.forEach((str,i)=>{
+   let sz=i===3?32:27;
+   if(i<3){
+    while(sz>21&&(font(sz,false),ctx.measureText(str).width>cols))sz--;
+    text(str,hy,sz,ink,R,cols);hy+=43;return;
+   }
+   let t=lines(str,cols,sz,true);
+   while(t.length>2&&sz>20)t=lines(str,cols,--sz,true);
+   if(t.length>2){t=[t[0],t.slice(1).join(' ')];}
+   for(let j=0;j<t.length;j++)text(t[j],hy+35*j,sz,ink,R,cols,'right',true);
+  });
   if(schoolMark){
-   const s=156/Math.max(schoolMark.naturalWidth,schoolMark.naturalHeight);
-   ctx.drawImage(schoolMark,108,94,schoolMark.naturalWidth*s,schoolMark.naturalHeight*s);
+   const s=Math.min(228/schoolMark.naturalWidth,174/schoolMark.naturalHeight);
+   const w=schoolMark.naturalWidth*s,h=schoolMark.naturalHeight*s;
+   ctx.drawImage(schoolMark,(W-w)/2,157-h/2,w,h);
   }
-  text('المملكة العربية السعودية',116,36);text('وزارة التعليم',174,35);text(data.school,233,38);
-  ctx.fillStyle=color;ctx.fillRect(105,272,1030,4);
-  text(x.kind==='absence'?'مساءلة غياب':'طلب إفادة عن '+incidentType(x),351,48);
-  text('مسودة للمراجعة والاعتماد',408,26,muted);
-  text('إلى الأستاذ: '+x.name,496,33);
-  text('السلام عليكم ورحمة الله وبركاته، وبعد:',571);
-  let y=wrap('نأمل الإفادة عن واقعة '+incidentType(x)+' المرصودة بتاريخ '+x.date+(x.p==null?'':'، الحصة '+(x.p+1)+(x.classCode?'، الفصل '+x.classCode:''))+(x.delay?'، لمدة '+x.delay+' دقيقة.':'.'),644);
-  if(x.details)y=wrap('ملاحظة التوثيق: '+x.details,y+23,29);
-  text('إفادة المعلم:',Math.max(920,y+28));
+  const lx=L+cols/2;
+  text(rh.prefix,104,36,ink,lx,cols,'center',true);
+  const sl=lines(rh.subject,cols,36,true);
+  sl.forEach((v,i)=>text(v,155+i*39,36,ink,lx,cols,'center',true));
+  text(rh.draft,150+sl.length*39+35,25,muted,lx,cols,'center');
+  ctx.fillStyle=color;ctx.fillRect(L,305,BW,3);
+  text('إلى الأستاذ: '+x.name,406,36,ink,R,BW,'right',true);
+  text('السلام عليكم ورحمة الله وبركاته، وبعد:',488);
+  let y=wrap('نأمل الإفادة عن واقعة '+incidentType(x)+' المرصودة بتاريخ '+attendanceDateLabel(x.date)+(x.p==null?'':'، الحصة '+(x.p+1)+(x.classCode?'، الفصل '+x.classCode:''))+(x.delay?'، لمدة '+x.delay+' دقيقة.':'.'),565);
+  if(x.details)y=wrap('ملاحظة التوثيق: '+x.details,y+25,32,40);
+  const response=Math.max(820,y+28);
+  text('إفادة المعلم:',response,34,ink,R,BW,'right',true);
   ctx.strokeStyle='#a4afa3';ctx.lineWidth=2;
-  const top=Math.max(975,y+80);for(let j=0;j<4;j++){ctx.beginPath();ctx.moveTo(105,top+j*61);ctx.lineTo(1135,top+j*61);ctx.stroke();}
-  text('اسم الوكيل وتوقيعه: ........................',1330,28);text('اعتماد مدير المدرسة: ........................',1440,28);
-  ctx.fillStyle=color;ctx.fillRect(105,1540,1030,3);drawPrintLogo(ctx,1035,1575,96);text('جدول الذات',1630,27,muted,1000);
+  for(let j=0;j<4;j++){const ly=response+64+j*64;ctx.beginPath();ctx.moveTo(L,ly);ctx.lineTo(R,ly);ctx.stroke();}
+  const sign=response+332;
+  text('اسم الوكيل وتوقيعه: ........................',sign,30);
+  text('اعتماد مدير المدرسة: ........................',sign+92,30);
+  const productMark=63,footerY=H-29-productMark;
+  drawPrintLogo(ctx,R-productMark,footerY,productMark);
   return cv;
  }
  async function downloadAttendanceLetter(key){
   const x=attendanceRecords().find(k=>k.id===key);if(!x)return;
-  let url;
   try{
-   let mark=null;
-   const selected=$('#letterSchoolMark')?.files[0];
-   if(selected){
-    if(!['image/png','image/jpeg'].includes(selected.type)||selected.size>1024*1024)throw Error('اختر شعار PNG أو JPEG بحجم ١ ميجابايت أو أقل.');
-    url=URL.createObjectURL(selected);mark=new Image();mark.src=url;await mark.decode();
-    if(mark.naturalHeight>4096||mark.naturalWidth>4096)throw Error('أبعاد الشعار كبيرة جدًا.');
-   }
-   await preparePrintLogo();downloadScheduleFile(pdfCover({paper:'letter',title:'طلب إفادة',name:'طلب-إفادة-'+x.date+'.pdf',letter:x,schoolMark:mark}));
-  }
-  catch(e){toast(e.message||'تعذر تنزيل الخطاب.');}finally{if(url)URL.revokeObjectURL(url);}
+   const mark=await prepareAttendanceLetter();
+   const title='نموذج إفادة عن '+attendanceLetterSubject(x);
+   downloadScheduleFile(pdfCover({paper:'letter',title,name:title+' - '+attendanceFileDate(x.date)+'.pdf',letter:x,schoolMark:mark}));
+  }catch(e){toast(e.message||'تعذّر تنزيل الخطاب.');}
+ }
+ async function printAttendanceLetter(key){
+  const x=attendanceRecords().find(k=>k.id===key);if(!x)return;
+  try{
+   const mark=await prepareAttendanceLetter(),canvas=paintAttendanceLetter(x,mark);
+   clearSchedulePrint();
+   const style=document.createElement('style');style.id='scheduleA3Paper';style.media='print';
+   style.textContent='@page{size:A4 portrait;margin:0}html,body{margin:0!important;padding:0!important}#schedulePrintOnly{margin:0!important;padding:0!important}#schedulePrintOnly canvas{display:block;width:209mm;height:auto;max-width:none;max-height:none;margin-inline:auto;break-inside:avoid}';
+   const el=document.createElement('article');el.id='schedulePrintOnly';el.dir='rtl';
+   el.append(canvas);document.head.append(style);document.body.append(el);document.body.classList.add('schedule-printing');
+   el.getBoundingClientRect();window.print();
+  }catch(e){toast(e.message||'تعذّر فتح الطباعة. استخدم تنزيل PDF.');}
  }
 
  const masterSubjectPreferences=new Map();
@@ -597,6 +673,12 @@ function edit(html,from,to){
 }
 export function enhanceCoverOperations(html){
  const replace=(a,b)=>{html=edit(html,a,b)};
+ const aLetterCss='@font-face{font-family:"ATHAT Letter Arabic";font-style:normal;font-weight:400;src:local("Sakkal Majalla"),local("Sakkal Majalla Regular"),url('+attendanceLetterAssets.regular+') format("woff2")}@font-face{font-family:"ATHAT Letter Arabic";font-style:normal;font-weight:700;src:local("Sakkal Majalla Bold"),local("SakkalMajalla-Bold"),url('+attendanceLetterAssets.bold+') format("woff2")}'+
+ '.attendance-letter-head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(48px,.65fr) minmax(0,1.2fr);gap:4px;align-items:center;margin:0 0 12px;padding:8px 0 12px;border-bottom:1px solid var(--line);font-family:"ATHAT Letter Arabic","Noto Naskh Arabic",Arial;color:var(--ink);font-size:clamp(12px,2.9vw,17px);line-height:1.38}.attendance-letter-head img{display:block;width:min(88px,95%);height:auto;justify-self:center}.attendance-letter-school span,.attendance-letter-school strong,.attendance-letter-title strong,.attendance-letter-title small{display:block;overflow-wrap:anywhere}.attendance-letter-title{text-align:center}.attendance-letter-title small{color:var(--muted);margin-top:4px}';
+ replace('</style></head>',aLetterCss+'</style></head>');
+ replace('<input id="sSchool" value="${esc(data.school)}"></div>','<input id="sSchool" value="${esc(data.school)}"></div><div class="field"><label for="sEducationRegion">منطقة إدارة التعليم</label><input id="sEducationRegion" maxlength="80" placeholder="مثال: مكة المكرمة" value="${esc(educationLetterRegion())}"><small class="muted">تظهر في ترويسة خطابات الإفادة.</small></div>');
+ replace("breakMinutes=Number($('#sMinutes').value);if(!school","breakMinutes=Number($('#sMinutes').value),educationRegion=$('#sEducationRegion').value.trim().replace(/^(?:الإدارة العامة للتعليم\s+)?بمنطقة\s+/,'').slice(0,80);if(!school");
+ replace('data.settings={start,duration,breakAfter,breakMinutes}','data.settings={...data.settings,start,duration,breakAfter,breakMinutes,educationRegion}');
  const sourceLogo=html.match(/class="logo brand-logo"><img src="(data:image\/png;base64,[A-Za-z0-9+/=]+)"/)?.[1];
  if(!sourceLogo)throw Error('Missing official timetable logo');
  replace('<div class="printonly" id="printHeading"></div>','<div class="schedule-raw-print-brand"><img src="'+sourceLogo+'" alt="شعار جدول الذات" width="52" height="52"><div class="printonly" id="printHeading"></div></div>');
@@ -662,7 +744,7 @@ export function enhanceCoverOperations(html){
  replace('r.map((v,j)=>`<c r="${xlCol(j)}${i+1}" t="inlineStr"', 'r.map((v,j)=>numeric&&typeof v===\x27number\x27?`<c r="${xlCol(j)}${i+1}"><v>${v}</v></c>`:`<c r="${xlCol(j)}${i+1}" t="inlineStr"');
  const start=html.indexOf('function addAbsence(){'),end=html.indexOf('function removeAbsence(',start);
  if(start<0||end<0)throw Error('Missing absence editor');
- html=html.slice(0,start)+additions+'\n'+lateEditor.toString().replace('function lateEditor(', 'function addAbsence(')+'\n'+html.slice(end);
+ html=html.slice(0,start)+'const attendanceLetterAssets='+JSON.stringify({moe:attendanceLetterAssets.moe})+';\n'+additions+'\n'+lateEditor.toString().replace('function lateEditor(', 'function addAbsence(')+'\n'+html.slice(end);
  return html;
 }
 

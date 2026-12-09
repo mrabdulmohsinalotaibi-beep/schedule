@@ -17,7 +17,7 @@ function createSchedulePeerSync({onPeer,onMessage}){
 }
 const localMode=`);
 const legacyUI=JSON.parse(readFileSync('ui-legacy.js','utf8').trim().slice(15).replace(/;$/,''));
-const ops=readFileSync('cover-operations.js','utf8').replace('export function enhanceCoverOperations','function enhanceCoverOperations');
+const ops=readFileSync('cover-operations.js','utf8').replace(/^import .*attendance-letter-assets\.js';/m,()=>readFileSync('attendance-letter-assets.js','utf8').replace('export const ','const ')).replace('export function enhanceCoverOperations','function enhanceCoverOperations');
 const hijri=readFileSync('schedule-hijri.js','utf8').replace('export function enhanceHijriDates','function enhanceHijriDates');
 const portfolio=readFileSync('schedule-portfolio.js','utf8').replaceAll('export function ','function ');
 const src=readFileSync('worker.js','utf8').replace(/^import .*schedule-hijri\.js';/m,()=>hijri).replace(/^import .*schedule-portfolio\.js';/m,()=>portfolio).replace(/^import .*cover-operations\.js';/m,()=>ops).replace(/^import .*own-login\.js';/m,'const ownAuthDO=()=>{},ownLoginEnabled=()=>false,ownLoginRoute=()=>null,connectOwnLogin=()=>null,ownScope=()=>false;').replace("import UI from './ui.js';",'const UI='+JSON.stringify(html)+';').replace("import LEGACY_UI from './ui-legacy.js';",'const LEGACY_UI='+JSON.stringify(legacyUI)+';').replace("import { DurableObject } from 'cloudflare:workers';","class DurableObject{}").replace("const HOST='schedule.athat.app'","const HOST='127.0.0.1'");

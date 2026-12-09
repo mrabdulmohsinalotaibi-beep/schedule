@@ -168,10 +168,6 @@ export function enhanceHijriDates(html){
  replace("'التاريخ: '+absenceDate","'التاريخ: '+hijriDate(absenceDate)",true);
  replace("'انتظار-'+absenceDate+'.pdf'","'انتظار-'+hijriFileDate(absenceDate)+'.pdf'",true);
  replace("subtitle:absenceDate+' · '","subtitle:hijriDate(absenceDate)+' · '");
- replace("+' في '+x.date","+' في '+hijriDate(x.date)");
- replace("esc(x.date)+(x.delay","esc(hijriDate(x.date))+(x.delay");
- replace("+' المرصودة بتاريخ '+x.date","+' المرصودة بتاريخ '+hijriDate(x.date)");
- replace("'طلب-إفادة-'+x.date+'.pdf'","'طلب-إفادة-'+hijriFileDate(x.date)+'.pdf'");
  replace("const begin=absenceDate.slice(0,7)+'-01',end=dateAdd(dateAdd(begin,32).slice(0,7)+'-01',-1);","const [begin,end]=hijriMonthRange(absenceDate);");
  replace("[...report.rows,['الإجمالي'","[...hijriReportRows(report.rows),['الإجمالي'");
  replace("title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end","title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+hijriDate(start)+' إلى '+hijriDate(end)",true);

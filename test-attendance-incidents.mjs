@@ -6,7 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url), {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');
 const path='./';
-const ops=fs.readFileSync('cover-operations.js','utf8').replace('export function enhanceCoverOperations','function enhanceCoverOperations');
+const ops=fs.readFileSync('cover-operations.js','utf8').replace(/^import .*attendance-letter-assets\.js';/m,()=>fs.readFileSync('attendance-letter-assets.js','utf8').replace('export const ','const ')).replace('export function enhanceCoverOperations','function enhanceCoverOperations');
 const readUI=f=>JSON.parse(fs.readFileSync(path+f,'utf8').trim().slice(15).replace(/;$/,''));
 const hijri=fs.readFileSync('schedule-hijri.js','utf8').replace('export function enhanceHijriDates','function enhanceHijriDates');
 const port=fs.readFileSync('schedule-portfolio.js','utf8').replaceAll('export function ','function ');
@@ -43,7 +43,7 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const url='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});
 const context=await browser.newContext({viewport:{width:390,height:844},extraHTTPHeaders:{'x-fixture-session':'yes'},acceptDownloads:true});
-const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));let prompt='',decision=true,dialogs=[];page.on('dialog',d=>{dialogs.push(d.message());return decision?d.accept(d.type()==='prompt'?prompt:undefined):d.dismiss();});
+const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));if(process.env.DEBUG_LETTER)page.on('console',m=>console.log('browser',m.type(),m.text().slice(0,300)));let prompt='',decision=true,dialogs=[];page.on('dialog',d=>{dialogs.push(d.message());return decision?d.accept(d.type()==='prompt'?prompt:undefined):d.dismiss();});
 const button=(name)=>page.getByRole('button',{name,exact:true}).first();
 const click=name=>button(name).click({timeout:5000});
 const fx=async f=>page.evaluate(f);
@@ -119,9 +119,11 @@ try{
  await page.locator('#attendanceSms').fill('تنبيه تجريبي للتحقق من الرسالة');
  const smsText=await sms.evaluate(a=>{a.addEventListener('click',e=>e.preventDefault());a.click();return a.getAttribute('href');});
  assert.match(decodeURIComponent(smsText),/تنبيه تجريبي/);
- await page.locator('#letterSchoolMark').setInputFiles({name:'school.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEAUAAAAASUVORK5CYII=','base64')});
- const pending=page.waitForEvent('download');await click('تنزيل خطاب PDF');
- const letterDownload=await pending;assert.match(letterDownload.suggestedFilename(),/١٤٤٨-٠٦-٢٩هـ/);
+ assert.equal(await page.locator('#letterSchoolMark').count(),0);
+ assert.deepEqual(await page.locator('.attendance-letter-school').locator('span,strong').allTextContents(),['المملكة العربية السعودية','وزارة التعليم','الإدارة العامة للتعليم','مدرسة تجريبية']);
+ assert.match(await page.locator('#attendanceOfficialMark').getAttribute('src'),/^data:image\/png;base64,/);
+ const pending=page.waitForEvent('download',{timeout:8000});await click('تنزيل خطاب PDF');
+ const letterDownload=await pending.catch(async e=>{console.error('toast',await page.locator('#toast').textContent(),'fonts',await page.evaluate(()=>[...document.fonts].map(f=>[f.family,f.status])),errors);throw e;});assert.match(letterDownload.suggestedFilename(),/١٤٤٨-٠٦-٢٩هـ/);
  assert.match(await fx(()=>hijriDrawText.join(' ')),dateLabel);
  const pdf=await fs.promises.readFile(await letterDownload.path());
  if(process.env.ATTENDANCE_TEST_PDF)await fs.promises.writeFile(process.env.ATTENDANCE_TEST_PDF,pdf);
@@ -153,6 +155,58 @@ try{
  assert.equal(await page.locator('#attendanceJournal').getByRole('row').count(),4);
  assert.equal(await fx(()=>coverCounts('t2').day),0);
  assert.deepEqual(read().absences,fixture.absences);assert.deepEqual(read().teachers,fixture.teachers);assert.deepEqual(errors,[]);
+ const longSchool='مدرسة الأفق المتوسطة النموذجية للبنين بمحافظة الخبر التعليمية';
+ const exampleDir=process.env.ATTENDANCE_LETTER_DIR;
+ if(exampleDir)fs.mkdirSync(exampleDir,{recursive:true});
+ await fx(()=>go('settings'));
+ await page.locator('#sSchool').fill(longSchool);
+ await page.locator('#sEducationRegion').fill('المنطقة الشرقية');
+ await click('حفظ الإعدادات');await save();
+ assert.equal(read().settings.educationRegion,'المنطقة الشرقية');
+ assert.equal(read().school,longSchool);
+ const proof=[
+ ['delay','التأخر عن دخول حصة دراسية'],
+ ['no-entry','عدم دخول حصة دراسية'],
+ ['withdrawal','عدم تنفيذ حصة انتظار'],
+ ['absence','الغياب عن الدوام']
+ ];
+ await fx(()=>{window.hijriDrawText=[];const fill=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(t,...a){hijriDrawText.push(String(t));return fill.call(this,t,...a);};window.drawnMarks=[];const orig=CanvasRenderingContext2D.prototype.drawImage;
+ CanvasRenderingContext2D.prototype.drawImage=function(input,...args){if(input instanceof HTMLImageElement)drawnMarks.push({id:input.id,src:input.getAttribute('src').slice(0,32),args});return orig.call(this,input,...args)};
+ window.print=()=>{window.printLetterCalls=(window.printLetterCalls||0)+1;};});
+ for(const [kind,subject] of proof){
+  await page.evaluate(({kind,date})=>{
+   const sample={id:'letter-'+kind,kind,tid:'t4',name:'معلم تجريبي',date,p:kind==='absence'?null:0,delay:kind==='delay'?7:null,classCode:'١/٢',subject:'علوم',details:kind==='no-entry'?'مثال توثيقي مطوّل للتحقق من فقرات الخطاب قبل اعتماد التصميم. '.repeat(4):'',at:new Date().toISOString()};
+   data.attendanceIncidents={...data.attendanceIncidents,[sample.id]:sample};openAttendanceLetter(sample.id);
+   hijriDrawText.length=0;drawnMarks.length=0;
+  },{kind,date});
+  const head=page.locator('.attendance-letter-head');
+  assert.deepEqual(await head.locator('.attendance-letter-school').locator('span,strong').allTextContents(),['المملكة العربية السعودية','وزارة التعليم','الإدارة العامة للتعليم بالمنطقة الشرقية',longSchool]);
+  assert.deepEqual(await head.locator('.attendance-letter-title strong').allTextContents(),['نموذج إفادة عن',subject]);
+  assert.ok(await head.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+  const img=await head.locator('#attendanceOfficialMark').getAttribute('src');
+  assert.equal(Buffer.from(img.split(',')[1],'base64').subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+  const wait=page.waitForEvent('download');await click('تنزيل خطاب PDF');const f=await wait,bytes=await fs.promises.readFile(await f.path());
+  if(exampleDir)await fs.promises.writeFile(exampleDir+'/'+kind+'.pdf',bytes);
+  assert.match(f.suggestedFilename(),new RegExp(subject));assert.match(bytes.toString('latin1'),/\/MediaBox \[0 0 595\.28 841\.89\]/);
+  assert.match(bytes.toString('latin1'),/\/Count 1\b/);
+  const drawn=await fx(()=>({texts:hijriDrawText,marks:drawnMarks,fonts:[...document.fonts].filter(f=>f.family.includes('ATHAT Letter')).map(f=>[f.weight,f.status])}));
+  assert.deepEqual(drawn.fonts.map(x=>x[1]),['loaded','loaded']);
+  assert.ok(drawn.texts.includes('نموذج إفادة عن'));assert.match(drawn.texts.join(' '),new RegExp(subject));assert.match(drawn.texts.join(' '),dateLabel);
+  assert.ok(drawn.texts.includes('مسودة للمراجعة والاعتماد'));
+  const center=drawn.marks.find(m=>m.id==='attendanceOfficialMark');
+  assert.ok(center&&Math.abs(center.args[0]+center.args[2]/2-620)<.1);
+  assert.ok(drawn.marks.some(m=>m.id!=='attendanceOfficialMark'&&m.args[1]>=1650));
+  await click('طباعة الخطاب');
+  await page.waitForFunction(()=>window.printLetterCalls>0);
+  assert.equal(await page.locator('#schedulePrintOnly canvas').count(),1);
+  if(exampleDir&&kind==='delay')await page.pdf({path:exampleDir+'/native.pdf',preferCSSPageSize:true,printBackground:true});
+  await fx(()=>{window.printLetterCalls=0;});
+  await page.locator('#apply').click();
+ }
+ assert.deepEqual(read().absences,fixture.absences);assert.deepEqual(read().teachers,fixture.teachers);
+ assert.deepEqual(errors,[]);
+ console.log('PASS original transparent logo, all four letter titles, persisted regional heading, matching print output, styled fonts and one portrait A4 page');
+
  console.log('PASS Hijri-only date navigation, limits, Saudi day-key roundtrip, Hijri monthly boundaries and PDF/Excel/SMS presentation without mutating source dates');
  console.log('PASS confirmed time/delay, editable SMS without sending, A4 portrait, recorded withdrawal and workload correction, immediate fair reassignment, expired periods retained without reassignment, durable journal');
 }finally{await context.close();await browser.close();server.close();globalThis.fetch=native}

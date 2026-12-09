@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const src=JSON.parse(readFileSync(new URL('./ui.js',import.meta.url),'utf8').trim().slice(15).replace(/;$/,''));
+const isolated=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)+a.length));
+const merge=new Function(isolated('function reconcileSchedule','const localMode')+';return reconcileSchedule;')();
+const opt=new Function(isolated('function maximizeCoverAssignments','function autoPlan')+';return maximizeCoverAssignments;')();
+const base={teachers:['A','B','C'].map(id=>({id,name:id,slots:Array.from({length:35},()=>({value:'',note:''}))})),covers:[],absences:[],archivedCovers:[{id:'old',date:'2026-09-01',t:'A',sub:'B',p:2}],settings:{},history:[]};
+const copy=()=>structuredClone(base),a=copy(),b=copy();
+a.teachers[0].slots[2]={value:'1/2',note:'من الأول'};b.teachers[0].slots[3]={value:'1/3',note:'من الثاني'};
+let result=merge(base,a,b);assert.equal(result.data.teachers[0].slots[2].value,'1/2');assert.equal(result.data.teachers[0].slots[3].value,'1/3');assert.equal(result.data.archivedCovers[0].id,'old');assert.deepEqual(merge(base,b,a).data,result.data);
+b.teachers[0].slots[2]={value:'1/1',note:'قيمة مختلفة'};assert.ok(merge(base,a,b).conflicts.length);
+const c=copy(),d=copy();c.covers.push({id:'c',t:'A',date:'2026-12-08',p:1,sub:'C'});d.covers.push({id:'d',t:'B',date:'2026-12-08',p:1,sub:'C'});assert.ok(merge(base,c,d).conflicts.length);
+const e=copy(),f=copy();e.absences.push({id:'a',t:'A',date:'2026-12-08'});f.absences.push({id:'b',t:'B',date:'2026-12-09'});assert.equal(merge(base,e,f).data.absences.length,2);
+assert.deepEqual(opt([['A','B'],['A','C'],['A','C']].map(candidates=>({count:1,candidates})),['A','B','C'].map(id=>({id,capacity:1,day:0,week:0,year:0,regular:0}))),[['B'],['A'],['C']]);
+console.log('PASS independent slot merging, simultaneous conflict retention, cover collision rejection, old records, maximum coverage');

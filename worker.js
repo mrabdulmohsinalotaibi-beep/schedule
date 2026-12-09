@@ -1,10 +1,11 @@
+import {enhanceHijriDates} from './schedule-hijri.js';
 import {enhanceSchedulePortfolio,validateSchedulePortfolio} from './schedule-portfolio.js';
 import {enhanceCoverOperations} from './cover-operations.js';
 import {ownAuthDO,ownLoginEnabled,ownLoginRoute,connectOwnLogin,ownScope} from './own-login.js';
 import UI from './ui.js';
 import LEGACY_UI from './ui-legacy.js';
 import { DurableObject } from 'cloudflare:workers';
-const opsUI=enhanceSchedulePortfolio(enhanceCoverOperations(UI),true), opsLegacyUI=enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false);
+const opsUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(UI),true)), opsLegacyUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false));
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json=(v,status=200)=>Response.json(v,{status,headers});

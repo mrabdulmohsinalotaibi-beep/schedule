@@ -7,9 +7,11 @@ const require=createRequire(import.meta.url), {chromium}=require(process.env.PLA
 const path='./';
 const ops=fs.readFileSync('cover-operations.js','utf8').replace('export function enhanceCoverOperations','function enhanceCoverOperations');
 const readUI=f=>JSON.parse(fs.readFileSync(path+f,'utf8').trim().slice(15).replace(/;$/,''));
+const hijri=fs.readFileSync('schedule-hijri.js','utf8').replace('export function enhanceHijriDates','function enhanceHijriDates');
 const port=fs.readFileSync('schedule-portfolio.js','utf8').replaceAll('export function ','function ');
 const b=(await fs.promises.readFile('./worker.js','utf8'))
-.replace(/^import .*schedule-portfolio\.js';/m,()=>port)
+.replace(/^import .*schedule-hijri\.js';/m,()=>hijri)
+ .replace(/^import .*schedule-portfolio\.js';/m,()=>port)
 .replace(/^import .*cover-operations\.js';/m,()=>ops)
 .replace(/^import .*own-login\.js';/m,'const ownAuthDO=()=>{},ownLoginEnabled=()=>false,ownLoginRoute=()=>null,connectOwnLogin=()=>null,ownScope=()=>false;')
 .replace("import UI from './ui.js';",'const UI='+JSON.stringify(readUI('ui.js'))+';')

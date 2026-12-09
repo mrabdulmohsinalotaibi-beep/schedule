@@ -1,15 +1,18 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
+import {execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url), {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright-core');
 const path='./';
 const ops=fs.readFileSync('cover-operations.js','utf8').replace('export function enhanceCoverOperations','function enhanceCoverOperations');
 const readUI=f=>JSON.parse(fs.readFileSync(path+f,'utf8').trim().slice(15).replace(/;$/,''));
+const hijri=fs.readFileSync('schedule-hijri.js','utf8').replace('export function enhanceHijriDates','function enhanceHijriDates');
 const port=fs.readFileSync('schedule-portfolio.js','utf8').replaceAll('export function ','function ');
 const b=(await fs.promises.readFile('./worker.js','utf8'))
-.replace(/^import .*schedule-portfolio\.js';/m,()=>port)
+.replace(/^import .*schedule-hijri\.js';/m,()=>hijri)
+ .replace(/^import .*schedule-portfolio\.js';/m,()=>port)
 .replace(/^import .*cover-operations\.js';/m,()=>ops)
 .replace(/^import .*own-login\.js';/m,'const ownAuthDO=()=>{},ownLoginEnabled=()=>false,ownLoginRoute=()=>null,connectOwnLogin=()=>null,ownScope=()=>false;')
 .replace("import UI from './ui.js';",'const UI='+JSON.stringify(readUI('ui.js'))+';')
@@ -50,22 +53,77 @@ const read=()=>JSON.parse(db.prepare('SELECT data FROM schedule WHERE id=1').get
 try{
  const setTime=t=>page.clock.setFixedTime(new Date('2026-12-09T'+t+':00+03:00'));
  await setTime('07:12');await page.goto(url);await button('إدارة الجداول').waitFor();
+ const recorded=JSON.stringify(read());
+ const dateLabel=/٢٩ جمادى الآخرة ١٤٤٨/;
+ const assertHijriOnly=async()=>assert.equal(await page.locator('input[type=date]:visible').count(),0);
+ await fx(()=>go('absence'));await assertHijriOnly();
+ const dateTrigger=page.locator('#absence-date-hijri');
+ assert.match(await dateTrigger.innerText(),dateLabel);
+ assert.equal(await fx(()=>saudiCivilISO(new Date('2026-12-09T20:59:59Z'))),'2026-12-09');
+ assert.equal(await fx(()=>saudiCivilISO(new Date('2026-12-09T21:00:00Z'))),'2026-12-10');
+
+ await dateTrigger.click();await assertHijriOnly();
+ const picker=page.locator('.hijri-dialog');
+ assert.match(await picker.innerText(),/تقويم أم القرى/);
+ await picker.getByRole('button',{name:'الشهر التالي'}).click();
+ await picker.locator('[data-hijri="2026-12-10"]').click();
+ assert.equal(await fx(()=>absenceDate),'2026-12-10');
+ assert.match(await dateTrigger.innerText(),/١ رجب ١٤٤٨/);
+ await dateTrigger.click();await picker.getByRole('button',{name:'اختيار تاريخ اليوم'}).click();
+ assert.equal(await fx(()=>absenceDate),date);
+ await click('ضوابط العدالة');await assertHijriOnly();
+ await page.locator('#yearStart-hijri').click();
+ await picker.locator('[data-hijri-year]').selectOption('1449');
+ await picker.locator('[data-hijri-month]').selectOption('9');
+ const chosen=picker.locator('button[data-hijri][aria-label*="١ رمضان ١٤٤٩"]').first();
+ const chosenIso=await chosen.getAttribute('data-hijri');await chosen.click();
+ assert.equal(await page.locator('#yearStart').inputValue(),chosenIso);
+ assert.match(await page.locator('#yearStart-hijri').innerText(),/١ رمضان ١٤٤٩/);
+ await page.locator('#modal').getByRole('button',{name:'إلغاء',exact:true}).click();
+ await click('تقرير إقفال الشهر');await assertHijriOnly();
+ assert.equal(await page.locator('#closeoutStart').inputValue(),'2026-11-11');
+ assert.equal(await page.locator('#closeoutEnd').inputValue(),date);
+ assert.match(await page.locator('#closeoutSummary').innerText(),dateLabel);
+ assert.doesNotMatch(await page.locator('#modal').innerText(),/2026[-/]/);
+ assert.match(await fx(()=>closeoutPrintSpec().subtitle),/١ جمادى الآخرة ١٤٤٨/);
+ assert.match(await fx(()=>closeoutPrintSpec().rows[0][0]),dateLabel);
+ let download=page.waitForEvent('download');await click('تنزيل Excel');
+ let dl=await download;
+ assert.match(dl.suggestedFilename(),/١٤٤٨-٠٦-٠١هـ-١٤٤٨-٠٦-٢٩هـ/);
+ const workbook=execFileSync('unzip',['-p',await dl.path(),'xl/worksheets/sheet1.xml'],{encoding:'utf8'});
+ assert.match(workbook,dateLabel);assert.doesNotMatch(workbook,/2026[-/]/);
+ await page.locator('#apply').click();
+ await page.evaluate(()=>{window.hijriDrawText=[];const base=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(t,...a){window.hijriDrawText.push(String(t));return base.call(this,t,...a);};});
+ download=page.waitForEvent('download');await click('تحميل PDF');dl=await download;
+ assert.match(dl.suggestedFilename(),/١٤٤٨-٠٦-٢٩هـ/);
+ assert.match(await fx(()=>hijriDrawText.join(' ')),dateLabel);
+ assert.equal(JSON.stringify(read()),recorded);
+
  await fx(()=>go('master','3'));
  await page.locator('#content .master tbody tr').nth(3).getByRole('button',{name:/1\/2/}).click();
  await click('رصد تأخر أو عدم دخول');
+ await page.locator('#incidentDate-hijri').click();
+ await picker.getByRole('button',{name:'الشهر التالي'}).click();
+ assert.equal(await picker.locator('[data-hijri="2026-12-10"]').isDisabled(),true);
+ await picker.getByRole('button',{name:'اختيار تاريخ اليوم'}).click();
+
  await page.locator('#incidentDelay').fill('13');await page.locator('#incidentVerified').check();await page.locator('#apply').click();
  assert.match(await page.locator('#modalError').innerText(),/لم يحن/);
  assert.equal(read().attendanceIncidents,undefined);
  await page.locator('#incidentDelay').fill('7');await page.locator('#apply').click();await save();
  const delay=Object.values(read().attendanceIncidents)[0];assert.equal(delay.delay,7);
  assert.equal(delay.kind,'delay');assert.deepEqual(read().teachers,fixture.teachers);
+ assert.match(await page.locator('#attendanceSms').inputValue(),dateLabel);
+ assert.equal(delay.date,date);
  const sms=page.locator('#attendanceSmsLink');assert.match(await sms.getAttribute('href'),/^sms:\+966500000002$/);
  await page.locator('#attendanceSms').fill('تنبيه تجريبي للتحقق من الرسالة');
  const smsText=await sms.evaluate(a=>{a.addEventListener('click',e=>e.preventDefault());a.click();return a.getAttribute('href');});
  assert.match(decodeURIComponent(smsText),/تنبيه تجريبي/);
  await page.locator('#letterSchoolMark').setInputFiles({name:'school.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEAUAAAAASUVORK5CYII=','base64')});
  const pending=page.waitForEvent('download');await click('تنزيل خطاب PDF');
- const pdf=await fs.promises.readFile(await (await pending).path());
+ const letterDownload=await pending;assert.match(letterDownload.suggestedFilename(),/١٤٤٨-٠٦-٢٩هـ/);
+ assert.match(await fx(()=>hijriDrawText.join(' ')),dateLabel);
+ const pdf=await fs.promises.readFile(await letterDownload.path());
  if(process.env.ATTENDANCE_TEST_PDF)await fs.promises.writeFile(process.env.ATTENDANCE_TEST_PDF,pdf);
  assert.match(pdf.toString('latin1'),/\/MediaBox \[0 0 595\.28 841\.89\]/);assert.match(pdf.toString('latin1'),/\/Count 1\b/);
  await page.locator('#apply').click();
@@ -95,5 +153,6 @@ try{
  assert.equal(await page.locator('#attendanceJournal').getByRole('row').count(),4);
  assert.equal(await fx(()=>coverCounts('t2').day),0);
  assert.deepEqual(read().absences,fixture.absences);assert.deepEqual(read().teachers,fixture.teachers);assert.deepEqual(errors,[]);
+ console.log('PASS Hijri-only date navigation, limits, Saudi day-key roundtrip, Hijri monthly boundaries and PDF/Excel/SMS presentation without mutating source dates');
  console.log('PASS confirmed time/delay, editable SMS without sending, A4 portrait, recorded withdrawal and workload correction, immediate fair reassignment, expired periods retained without reassignment, durable journal');
 }finally{await context.close();await browser.close();server.close();globalThis.fetch=native}

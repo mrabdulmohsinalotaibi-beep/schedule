@@ -1,5 +1,92 @@
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
+ const teacherSortChoices=[
+  ['original','الترتيب الأصلي'],['subject','حسب التخصص'],['load-desc','النصاب: الأعلى أولًا'],
+  ['load-asc','النصاب: الأقل أولًا'],['name','الاسم: أبجديًا'],['manual','ترتيب يدوي']
+ ];
+ const teacherCollator=new Intl.Collator('ar',{sensitivity:'base',numeric:true});
+ function teacherSortMode(){
+  const mode=data.teacherDisplaySort;
+  return teacherSortChoices.some(([id])=>id===mode)?mode:'original';
+ }
+ function orderedScheduleTeachers(list=data.teachers,mode=teacherSortMode()){
+  const entries=[...list];
+  const byName=(a,b)=>teacherCollator.compare(a.name,b.name);
+  const subject=t=>String(t.subject||'').trim();
+  if(mode==='name')return entries.sort(byName);
+  if(mode==='subject')return entries.sort((a,b)=>Number(!subject(a))-Number(!subject(b))||teacherCollator.compare(subject(a),subject(b))||byName(a,b));
+  if(mode==='load-desc'||mode==='load-asc'){
+   const lessons=new Map(entries.map(t=>[t.id,counts(t).lessons]));
+   const direction=mode==='load-desc'?-1:1;
+   return entries.sort((a,b)=>direction*(lessons.get(a.id)-lessons.get(b.id))||byName(a,b));
+  }
+  if(mode==='manual'){
+   const ids=data.teacherDisplayOrder,rank=new Map();
+   if(Array.isArray(ids))for(const id of ids.slice(0,500))if(typeof id==='string'&&!rank.has(id))rank.set(id,rank.size);
+   return entries.sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity)||0);
+  }
+  return entries;
+ }
+ function teacherSortToolbar(){
+  return '<label class="teacher-sort-control">ترتيب المعلمين <select id="teacherDisplaySort" aria-label="ترتيب المعلمين" onchange="changeTeacherDisplaySort(this)">'+options(teacherSortChoices,teacherSortMode())+'</select></label>'+
+   (teacherSortMode()==='manual'&&data.teachers.length>1?btn('تعديل الترتيب اليدوي','editTeacherDisplayOrder()'):'');
+ }
+ function changeTeacherDisplaySort(select){
+  const mode=select.value,previous=teacherSortMode();
+  if(mode===previous||!teacherSortChoices.some(([id])=>id===mode))return;
+  select.value=previous;
+  if(conflict||(typeof writableHere==='function'&&!writableHere()))return toast('تعذّر حفظ الترتيب قبل تأمين الحفظ.');
+  if(mode==='manual'){editTeacherDisplayOrder();return;}
+  commit('تغيير ترتيب عرض المعلمين',()=>{data.teacherDisplaySort=mode;});
+  $('#teacherDisplaySort')?.focus();
+ }
+ function editTeacherDisplayOrder(){
+  if(!data.teachers.length)return toast('أضف معلمًا أولًا.');
+  const mode=teacherSortMode(),initialOrder=JSON.stringify(data.teacherDisplayOrder??null);
+  const start=orderedScheduleTeachers(data.teachers,Array.isArray(data.teacherDisplayOrder)?'manual':mode);
+  const names=new Map(start.map(t=>[t.id,t.name]));
+  const draft=start.map(t=>t.id);
+  const describe='حرّك الأسماء بالأزرار أو اكتب رقم الموضع. الترتيب للعرض والطباعة فقط ولا يغيّر الحصص.';
+  openModal('ترتيب المعلمين يدويًا','<p class="small muted">'+describe+'</p><div id="teacherOrderList" class="teacher-order-list"></div>',()=>{
+   if(mode!==teacherSortMode()||initialOrder!==JSON.stringify(data.teacherDisplayOrder??null)||data.teachers.length!==draft.length||data.teachers.some(t=>!names.has(t.id)))throw Error('تغيرت قائمة المعلمين أو ترتيبها. أغلق النافذة وافتحها من جديد.');
+   if(conflict||(typeof writableHere==='function'&&!writableHere()))throw Error('تعذّر حفظ الترتيب قبل تأمين الحفظ.');
+   commit('حفظ الترتيب اليدوي للمعلمين',()=>{data.teacherDisplaySort='manual';data.teacherDisplayOrder=[...draft];});
+   return true;
+  });
+  const list=$('#teacherOrderList');
+  let drawing=false;
+  function draw(focusAt,action){
+   const y=list.scrollTop,n=draft.length;
+   drawing=true;
+   list.innerHTML=draft.map((id,i)=>'<div class="teacher-order-row"><span>'+esc(names.get(id))+'</span><div>'+
+    '<input type="number" min="1" max="'+n+'" inputmode="numeric" data-order="position" data-row="'+i+'" aria-label="'+esc('موضع '+names.get(id))+'" value="'+(i+1)+'">'+
+    '<button type="button" data-order="up" data-row="'+i+'" aria-label="'+esc('قدّم '+names.get(id))+'" '+(i===0?'disabled':'')+'>↑</button>'+
+    '<button type="button" data-order="down" data-row="'+i+'" aria-label="'+esc('أخّر '+names.get(id))+'" '+(i===n-1?'disabled':'')+'>↓</button></div></div>').join('');
+   list.scrollTop=y;
+   drawing=false;
+   if(focusAt!==undefined){
+    const sel='[data-row="'+focusAt+'"]',el=list.querySelector(sel+'[data-order="'+action+'"]');
+    (el&&!el.disabled?el:list.querySelector(sel+'[data-order="position"]'))?.focus();
+   }
+  }
+  function move(from,to,action){
+   if(!Number.isInteger(to)||to<0||to>=draft.length||from===to)return;
+   draft.splice(to,0,draft.splice(from,1)[0]);draw(to,action);
+  }
+  list.addEventListener('click',e=>{
+   const b=e.target.closest('button[data-order]');if(!b)return;
+   const i=Number(b.dataset.row);move(i,i+(b.dataset.order==='up'?-1:1),b.dataset.order);
+  });
+  list.addEventListener('change',e=>{
+   const field=e.target;if(drawing||!list.contains(field)||field.dataset.order!=='position')return;
+   const i=Number(field.dataset.row),to=Number(field.value)-1;
+   if(!Number.isInteger(to)||to<0||to>=draft.length){field.value=i+1;return;}
+   move(i,to,'position');
+  });
+  list.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset.order==='position'){e.preventDefault();e.target.dispatchEvent(new Event('change',{bubbles:true}));}});
+  draw();
+ }
+
  function officialPrintLogo(){
   const image=document.querySelector('.brand-logo img');
   if(!image?.src.startsWith('data:image/png;base64,'))throw Error('تعذر العثور على شعار جدول الذات');
@@ -30,7 +117,7 @@ function clientOperations(){
   const footer='* خانة تحتاج مراجعة  |  — لا يوجد إسناد';
   if(kind==='master'){
    const wanted=dayFilter==='all'?days.map((_,i)=>i):[Number(dayFilter)];
-   const teachers=data.teachers.filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
+   const teachers=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
    return {title:'الجدول العام للمعلمين',name:'الجدول-العام.pdf',note:footer,headers:['المعلم',...printableColumns,'النصاب'],widths:[260,...Array(7).fill(150),150],groups:wanted.map(d=>({subtitle:days[d]||'',rows:teachers.map(t=>[t.name,...t.slots.slice(d*7,d*7+7).map(s=>subjects(s)),counts(t).lessons])}))};
   }
   if(kind==='teacher'){
@@ -46,7 +133,7 @@ function clientOperations(){
    return {title:'جدول الفصل · '+cl.code,subtitle:classTitle(cl),name:'جدول-الفصل.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows};
   }
   if(kind==='teachers'||kind==='reports'){
-   const list=data.teachers.filter(filterT).slice();
+   const list=(kind==='teachers'?orderedScheduleTeachers():[...data.teachers]).filter(filterT);
    if(kind==='reports')list.sort((a,b)=>counts(b).lessons-counts(a).lessons);
    const basic=kind==='teachers';
    const rows=list.map(t=>{
@@ -61,7 +148,7 @@ function clientOperations(){
  const weeklyA3Font='Arial, "Noto Sans Arabic", sans-serif';
  const weeklyA3MaxTeachers=50;
  function weeklyA3Spec(){
-  const teachers=data.teachers.filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
+  const teachers=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
   const label=typeof activeScheduleLabel==='function'?String(activeScheduleLabel()||''):'';
   if(teachers.length>weeklyA3MaxTeachers)throw Error('للطباعة المقروءة على ورقة A3 واحدة، صفِّ النتائج إلى ٥٠ معلّمًا أو أقل، أو اختر A4.');
   const summary=[teachers.length+' معلّمًا','الأسبوع الدراسي كاملًا',label,query.trim()?'بحث: '+query.trim():'',reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
@@ -366,6 +453,12 @@ export function enhanceCoverOperations(html){
  if(!sourceLogo)throw Error('Missing official timetable logo');
  replace('<div class="printonly" id="printHeading"></div>','<div class="schedule-raw-print-brand"><img src="'+sourceLogo+'" alt="شعار جدول الذات" width="52" height="52"><div class="printonly" id="printHeading"></div></div>');
  replace('</style></head>',".schedule-raw-print-brand{display:none}@media print{.schedule-raw-print-brand{display:flex;align-items:center;justify-content:center;gap:12px}.schedule-raw-print-brand img{width:52px;height:52px;object-fit:contain}.schedule-raw-print-brand #printHeading{margin:0}#schedulePrintOnly th.schedule-paper-brand{background:#fff!important;border:0;border-bottom:2px solid #738c68;padding:0 0 8px;text-align:right}#schedulePrintOnly .schedule-paper-lockup{display:flex;align-items:center;gap:12px;min-height:64px}#schedulePrintOnly .schedule-paper-lockup img{width:64px;height:64px;object-fit:contain}#schedulePrintOnly .schedule-paper-lockup strong{font-size:15px}#schedulePrintOnly .schedule-paper-lockup span{font-size:12px}}</style></head>");
+ replace('</style></head>',".teacher-sort-control{display:inline-flex;align-items:center;gap:6px;font-weight:700;flex-wrap:wrap}.teacher-sort-control select{max-width:100%;min-height:38px}.teacher-order-list{max-height:min(48vh,470px);overflow:auto}.teacher-order-row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 2px;border-bottom:1px solid #dbe2d7}.teacher-order-row>span{overflow-wrap:anywhere}.teacher-order-row>div{display:flex;align-items:center;gap:4px;flex:none}.teacher-order-row input{width:3.1rem;text-align:center;appearance:textfield;padding:4px;min-height:40px}.teacher-order-row button{min-height:40px;min-width:40px;padding:4px}.teacher-order-row button:disabled{opacity:.35}@media print{.teacher-sort-control{display:none!important}}</style></head>");
+ replace('ts=data.teachers.filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote)),cs=clashSet()', 'ts=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote)),cs=clashSet()');
+ replace('${searchBox()}${daySelect()}', '${searchBox()}${teacherSortToolbar()}${daySelect()}');
+ replace("${searchBox()}${btn('+ إضافة معلم'", "${searchBox()}${teacherSortToolbar()}${btn('+ إضافة معلم'");
+ replace("'الخانات الفارغة','الإجراءات'],data.teachers.filter(filterT).map", "'الخانات الفارغة','الإجراءات'],orderedScheduleTeachers().filter(filterT).map");
+ replace("for(let t of data.teachers.filter(x=>!tid||x.id===tid))", "for(let t of orderedScheduleTeachers().filter(x=>!tid||x.id===tid))");
  const nativeOnly='window.print()';
  const changed=html.split("'"+nativeOnly+"'").length-1;
  if(changed!==5)throw Error('Printing view changed');

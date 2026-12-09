@@ -1,5 +1,133 @@
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
+ function attendanceRecords(){return Object.values(data.attendanceIncidents||{}).filter(x=>x&&typeof x==='object'&&typeof x.id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(x.id))}
+ function incidentType(x){return x.kind==='delay'?'التأخر عن الحصة':x.kind==='withdrawal'?'عدم تنفيذ الانتظار':x.kind==='absence'?'الغياب عن الدوام':'عدم دخول الحصة'}
+ function withdrawnThisPeriod(tid,date,p){return attendanceRecords().some(x=>x.kind==='withdrawal'&&x.tid===tid&&x.date===date&&x.p===p)}
+ function priorWithdrawal(task,date){return attendanceRecords().some(x=>x.kind==='withdrawal'&&x.absent===task.tid&&x.date===date&&x.p===task.p)}
+ function attendanceMinutes(){const t=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Riyadh',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());return t.split(':').reduce((h,m)=>h*60+Number(m),0)}
+ function periodStartMinutes(p){return periodTime(p).split(':').reduce((h,m)=>h*60+Number(m),0)}
+ function openPeriodForReplacement(date,p){return date===saudiDate()&&attendanceMinutes()<periodStartMinutes(p)+Number(data.settings.duration||45)}
+ function recordAttendance(tid,index,cid,aid){
+  if(conflict||(typeof writableHere==='function'&&!writableHere()))return toast('تعذّر الرصد قبل تأمين الحفظ.');
+  const cover=cid?data.covers.find(c=>c.id===cid):null,a=aid?data.absences.find(x=>x.id===aid):null;
+  if(cid&&!cover||aid&&!a||cover?.completed)return toast('السجل غير متاح، أو أن التنفيذ مؤكّد. ألغِ تأكيد التنفيذ أولًا إذا كان خاطئًا.');
+  const teacher=getT(cover?.sub||a?.t||tid),slot=cover||a?null:teacher?.slots[index];
+  if(!teacher||(!cover&&!a&&(!slot||!isClass(slot.value)||slot.note)))return toast('لا توجد حصة أصلية مؤكدة. تحقّق من الإسناد أولًا.');
+  const p=cover?.p??(a?null:index%7), day=slot?Math.floor(index/7):null;
+  const selectedDate=cover?.date||a?.date||(dayIndex(saudiDate())===day?saudiDate():'');
+  if(cover&&!coverTasks(cover.date).find(x=>x.tid===cover.t&&x.p===p&&x.cover?.id===cid))return toast('الحصة غير متاحة لإعادة الإسناد.');
+  const what=cover?'رصد انسحاب من الانتظار':a?'توثيق غياب وطلب إفادة':'رصد تأخر أو عدم دخول الحصة';
+  const coverageNote='<p class="notice">بعد الحفظ يُستبعد التكليف غير المنفذ من عداد المعلم، ويُبحث عن بديل لهذه الحصة فقط إذا لم ينته وقتها. لا يُرسل الخطاب أو الرسالة تلقائيًا.</p>';
+  openModal(what,
+   '<p><strong>'+esc(teacher.name)+'</strong>'+(p==null?'':' · الحصة '+(p+1)+' · '+esc(cover?.classCode||slot?.value||''))+'</p>'+
+   (slot?'<div class="two"><div class="field"><label for="incidentKind">نوع الواقعة</label><select id="incidentKind" onchange="document.querySelector(\'#incidentDelayField\').hidden=this.value!==\'delay\'"><option value="delay">تأخر عن الحصة</option><option value="no-entry">لم يدخل الحصة</option></select></div><div class="field" id="incidentDelayField"><label for="incidentDelay">دقائق التأخر</label><input id="incidentDelay" type="number" min="1" max="'+Number(data.settings.duration||45)+'" inputmode="numeric"></div></div>':'')+
+   '<div class="field"><label for="incidentDate">تاريخ الواقعة'+(slot?' · '+esc(data.days[day]):'')+'</label><input id="incidentDate" type="date" value="'+esc(selectedDate)+'" max="'+saudiDate()+'" '+(slot?'':'readonly')+'></div>'+
+   '<div class="field"><label for="incidentDetails">ملاحظة التوثيق (اختياري)</label><textarea id="incidentDetails" rows="2" maxlength="280" placeholder="اكتب الوقائع فقط"></textarea></div>'+
+   (cover?coverageNote:'')+
+   '<label><input id="incidentVerified" type="checkbox" class="check"> '+(cover?'تحققت من التكليف والإبلاغ، والحصة لم تُنفذ من المعلم':a?'تحققت من سجل الدوام والإجازات أو الاستئذان':'تحققت من الجدول الفعلي ووقت الدخول')+'</label>',()=>{
+    if(conflict||(typeof writableHere==='function'&&!writableHere()))throw Error('تعذّر الحفظ قبل تأمين البيانات.');
+    const d=$('#incidentDate').value,kind=cover?'withdrawal':a?'absence':$('#incidentKind').value;
+    if(!$('#incidentVerified').checked)throw Error('أكّد التحقق قبل اعتماد الرصد.');
+    if(!validCloseoutDate(d)||d>saudiDate()||(slot&&dayIndex(d)!==day))throw Error('اختر تاريخًا صحيحًا يطابق يوم الحصة ولا يقع في المستقبل.');
+    const delay=kind==='delay'?Number($('#incidentDelay').value):null;
+    if(kind==='delay'&&(!Number.isInteger(delay)||delay<1||delay>Number(data.settings.duration||45)))throw Error('أدخل عدد دقائق صحيحًا ضمن مدة الحصة.');
+    if(p!==null&&d===saudiDate()&&attendanceMinutes()<periodStartMinutes(p)+(delay||0))throw Error('لم يحن الوقت المسجل للواقعة بعد.');
+    if(cover&&!data.covers.some(c=>c.id===cid&&!c.completed&&c.sub===teacher.id&&c.date===d&&c.t===cover.t&&c.p===p))throw Error('تغيّر الإسناد؛ افتح الحصة مجددًا.');
+    if(a&&!data.absences.some(x=>x.id===aid&&x.t===teacher.id&&x.date===d))throw Error('تغيّر سجل الغياب.');
+    if(slot&&(getT(teacher.id)?.slots[index]?.value!==slot.value||getT(teacher.id)?.slots[index]?.note))throw Error('تغيّرت الحصة؛ افتحها مجددًا.');
+    const same=attendanceRecords().find(x=>x.date===d&&(cover?x.cover===cid:a?x.absence===aid:x.tid===teacher.id&&x.p===p&&['delay','no-entry'].includes(x.kind)));
+    if(same){openAttendanceLetter(same.id);return false;}
+    if(attendanceRecords().length>=1500)throw Error('وصل سجل الوقائع إلى الحد الحالي؛ احتفظ بنسخة آمنة قبل بدء جدول مستقل جديد.');
+    const incident={id:id(),kind,tid:teacher.id,name:teacher.name,date:d,p,delay,classCode:cover?.classCode||slot?.value||'',subject:cover?.subject||slot?.subject||'',details:$('#incidentDetails').value.trim(),at:new Date().toISOString()};
+    if(cover){incident.cover=cid;incident.absent=cover.t;incident.replacement='';}
+    if(a)incident.absence=aid;
+    commit(cover?'رصد انسحاب من الانتظار وإلغاء احتسابه':'رصد واقعة وتهيئة طلب إفادة',()=>{
+     data.attendanceIncidents={...(data.attendanceIncidents||{}),[incident.id]:incident};
+     if(cover){
+      const task=coverTasks(d).find(x=>x.tid===cover.t&&x.p===p&&x.cover?.id===cid);
+      const pool=data.covers.filter(c=>c.id!==cid);
+      data.covers=pool;
+      if(task&&!task.note&&openPeriodForReplacement(d,p)){
+       const best=coverCandidates(task.tid,p,d,pool)[0];
+       if(best){data.covers.push(makeCover(task,best.t.id,d));incident.replacement=best.t.name;}
+      }
+     }
+    });
+    openAttendanceLetter(incident.id);return false;
+   });
+  $('#apply').textContent=cover?'حفظ الانسحاب وتجهيز الإفادة':'حفظ وتجهيز الإفادة';
+ }
+ function withdrawalCounts(date){
+  const counts=new Map();for(const x of attendanceRecords())if(x.kind==='withdrawal'&&x.date===date)counts.set(x.tid,(counts.get(x.tid)||0)+1);
+  return counts;
+ }
+ function attendanceJournal(date=absenceDate){
+  const rows=attendanceRecords().filter(x=>x.date===date).sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  const body=rows.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.kind==='withdrawal'?'حادثة انسحاب · غير محتسبة':incidentType(x))+'</td><td>'+esc(x.p==null?'الدوام':'الحصة '+(x.p+1)+(x.delay?' · '+x.delay+' د':''))+'</td><td>'+esc(x.kind==='withdrawal'?(x.replacement?'أُعيد الإسناد إلى '+x.replacement:'لم يُسند بديل عند الرصد'):'موثقة')+'</td><td>'+btn('فتح الإفادة','openAttendanceLetter('+JSON.stringify(x.id).replace(/"/g,"'")+')')+'</td></tr>').join('');
+  return '<section class="panel" id="attendanceJournal"><h2>وقائع الحصص والانتظار</h2><p class="small muted">وقائع '+esc(date)+' · لا تُحسب واقعة الانسحاب حصة انتظار للمعلم.</p>'+table(['المعلم','الواقعة','الموضع','الإجراء التشغيلي','الإفادة'],body)+'</section>';
+ }
+ function attendanceNotice(x){
+  return 'السلام عليكم أ. '+x.name+'، نأمل مراجعة إدارة المدرسة للإفادة بشأن '+incidentType(x)+' في '+x.date+(x.p==null?'':'، الحصة '+(x.p+1))+(x.delay?' (مدة التأخر '+x.delay+' دقيقة)':'')+'. شكرًا، إدارة '+data.school+'.';
+ }
+ function openAttendanceLetter(key){
+  const x=attendanceRecords().find(k=>k.id===key);if(!x)return toast('الواقعة غير موجودة.');
+  const phone=phoneNumber(getT(x.tid)?.phone);
+  const subject=x.kind==='absence'?'مساءلة غياب · مسودة':'طلب إفادة عن '+incidentType(x);
+  const result=x.kind==='withdrawal'?'<p class="notice">حادثة انسحاب محفوظة ولم تُحتسب حصة انتظار للمعلم. '+(x.replacement?'أُعيد إسناد الحصة إلى '+esc(x.replacement)+'.':'لم يُسند بديل عند الرصد؛ راجع قائمة الانتظار.')+'</p>':'';
+  openModal(subject,'<p><strong>'+esc(x.name)+'</strong> · '+esc(x.date)+(x.delay?' · '+x.delay+' دقيقة':'')+'</p>'+result+
+   '<p class="small muted">راجع الخطاب واطبعه لاعتماد المدرسة. مسودة الرسالة لا تُرسل تلقائيًا.</p>'+
+   '<div class="field"><label for="attendanceSms">نص التنبيه</label><textarea id="attendanceSms" maxlength="500" rows="4">'+esc(attendanceNotice(x))+'</textarea></div>'+
+   '<div class="field"><label for="letterSchoolMark">شعار وزارة التعليم من قالب المدرسة المعتمد (اختياري)</label><input id="letterSchoolMark" type="file" accept="image/png,image/jpeg"><small id="letterSchoolMarkStatus">يُستخدم لهذه النسخة فقط؛ بدون رفع إلى الموقع.</small></div>'+
+   '<div class="actions">'+btn('تنزيل خطاب PDF','downloadAttendanceLetter('+JSON.stringify(key).replace(/"/g,"'")+')','primary')+
+   (phone?'<a id="attendanceSmsLink" class="button" href="sms:+'+phone+'" onclick="this.href=\'sms:+'+phone+'?body=\'+encodeURIComponent(document.querySelector(\'#attendanceSms\').value)">فتح الرسائل النصية</a>':'<span class="muted">لا يوجد رقم جوال صالح في ملف المعلم.</span>')+
+   btn('نسخ نص التنبيه','copyAttendanceSms()')+'</div>',()=>true);
+  $('#apply').textContent='إغلاق';
+ }
+ async function copyAttendanceSms(){
+  const field=$('#attendanceSms');if(!field)return;
+  try{await navigator.clipboard.writeText(field.value);toast('تم نسخ نص التنبيه.');}catch{field.focus();field.select();toast('تم تحديد النص؛ انسخه من قائمة جهازك.');}
+ }
+ function paintAttendanceLetter(x,schoolMark){
+  const W=1240,H=1754,cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');if(!ctx)throw Error('تعذّر تجهيز الخطاب');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);ctx.direction='rtl';ctx.textAlign='right';
+  const ink='#26372a',muted='#556457',color='#79906e';
+  const text=(v,y,sz=32,cl=ink,xpos=1135)=>{ctx.fillStyle=cl;ctx.font=sz+'px Arial';ctx.fillText(String(v),xpos,y,1030);};
+  const wrap=(v,y,sz=31)=>{ctx.font=sz+'px Arial';let cur='';for(const token of v.replace(/\s+/g,' ').split(' ')){const next=cur?cur+' '+token:token;if(cur&&ctx.measureText(next).width>1020){text(cur,y,sz);y+=49;cur=token}else cur=next;}if(cur){text(cur,y,sz);y+=49;}return y;};
+  if(schoolMark){
+   const s=156/Math.max(schoolMark.naturalWidth,schoolMark.naturalHeight);
+   ctx.drawImage(schoolMark,108,94,schoolMark.naturalWidth*s,schoolMark.naturalHeight*s);
+  }
+  text('المملكة العربية السعودية',116,36);text('وزارة التعليم',174,35);text(data.school,233,38);
+  ctx.fillStyle=color;ctx.fillRect(105,272,1030,4);
+  text(x.kind==='absence'?'مساءلة غياب':'طلب إفادة عن '+incidentType(x),351,48);
+  text('مسودة للمراجعة والاعتماد',408,26,muted);
+  text('إلى الأستاذ: '+x.name,496,33);
+  text('السلام عليكم ورحمة الله وبركاته، وبعد:',571);
+  let y=wrap('نأمل الإفادة عن واقعة '+incidentType(x)+' المرصودة بتاريخ '+x.date+(x.p==null?'':'، الحصة '+(x.p+1)+(x.classCode?'، الفصل '+x.classCode:''))+(x.delay?'، لمدة '+x.delay+' دقيقة.':'.'),644);
+  if(x.details)y=wrap('ملاحظة التوثيق: '+x.details,y+23,29);
+  text('إفادة المعلم:',Math.max(920,y+28));
+  ctx.strokeStyle='#a4afa3';ctx.lineWidth=2;
+  const top=Math.max(975,y+80);for(let j=0;j<4;j++){ctx.beginPath();ctx.moveTo(105,top+j*61);ctx.lineTo(1135,top+j*61);ctx.stroke();}
+  text('اسم الوكيل وتوقيعه: ........................',1330,28);text('اعتماد مدير المدرسة: ........................',1440,28);
+  ctx.fillStyle=color;ctx.fillRect(105,1540,1030,3);drawPrintLogo(ctx,1035,1575,96);text('جدول الذات',1630,27,muted,1000);
+  return cv;
+ }
+ async function downloadAttendanceLetter(key){
+  const x=attendanceRecords().find(k=>k.id===key);if(!x)return;
+  let url;
+  try{
+   let mark=null;
+   const selected=$('#letterSchoolMark')?.files[0];
+   if(selected){
+    if(!['image/png','image/jpeg'].includes(selected.type)||selected.size>1024*1024)throw Error('اختر شعار PNG أو JPEG بحجم ١ ميجابايت أو أقل.');
+    url=URL.createObjectURL(selected);mark=new Image();mark.src=url;await mark.decode();
+    if(mark.naturalHeight>4096||mark.naturalWidth>4096)throw Error('أبعاد الشعار كبيرة جدًا.');
+   }
+   await preparePrintLogo();downloadScheduleFile(pdfCover({paper:'letter',title:'طلب إفادة',name:'طلب-إفادة-'+x.date+'.pdf',letter:x,schoolMark:mark}));
+  }
+  catch(e){toast(e.message||'تعذر تنزيل الخطاب.');}finally{if(url)URL.revokeObjectURL(url);}
+ }
+
  const masterSubjectPreferences=new Map();
  function masterSubjectKey(){
   return 'athat-schedule:master-subjects:'+(typeof portfolioId==='string'?portfolioId:'primary');
@@ -374,7 +502,7 @@ function clientOperations(){
    if(t.id===task.tid)continue;
    const slot=t.slots[idx];
    const n=coverCounts(t.id,date,covers);
-   const reason=abs.has(t.id)?'غياب في الحصة':t.coverExempt||temporarilyExempt(t,date)?'استثناء من الانتظار':periodUnavailable(t,idx)?'وقت محجوز':slot?.note?'جدول بحاجة للمراجعة':!slot||slot.value?'مشغول في الجدول':covers.some(c=>c.sub===t.id&&c.date===date&&c.p===task.p)?'انتظار آخر في الحصة':config.daily&&n.day>=config.daily?'بلغ حد اليوم':config.weekly&&n.week>=config.weekly?'بلغ حد الأسبوع':'';
+   const reason=withdrawnThisPeriod(t.id,date,task.p)?'انسحاب موثق في الحصة':abs.has(t.id)?'غياب في الحصة':t.coverExempt||temporarilyExempt(t,date)?'استثناء من الانتظار':periodUnavailable(t,idx)?'وقت محجوز':slot?.note?'جدول بحاجة للمراجعة':!slot||slot.value?'مشغول في الجدول':covers.some(c=>c.sub===t.id&&c.date===date&&c.p===task.p)?'انتظار آخر في الحصة':config.daily&&n.day>=config.daily?'بلغ حد اليوم':config.weekly&&n.week>=config.weekly?'بلغ حد الأسبوع':'';
    if(reason)groups.set(reason,(groups.get(reason)||0)+1);else available++;
   }
   return available?'متاح الآن: '+available+' · اختر بديلًا أو وزّع المتبقي':([...groups].map(([x,n])=>x+': '+n).join(' • ')||'لا يوجد معلم آخر في الجدول');
@@ -386,7 +514,7 @@ function clientOperations(){
   const lines=missing.map(x=>{
    const key=x.p+':'+(x.note?'مراجعة':'عادي');
    if(!summaries.has(key))summaries.set(key,coverExplanation(x,date,data.covers));
-   const reason=x.p<first?'حصة سابقة · خارج التوزيع الآلي':summaries.get(key);
+   const reason=x.p<first||priorWithdrawal(x,date)&&!openPeriodForReplacement(date,x.p)?'حصة سابقة · خارج التوزيع الآلي':summaries.get(key);
    return '<tr><td>'+String(x.p+1)+'</td><td>'+esc(x.value)+'</td><td>'+esc(getT(x.tid)?.name||'—')+'</td><td>'+esc(reason)+'</td></tr>';
   }).join('');
   return '<details class="panel" '+(need?'open':'')+'><summary><strong>الحصص غير المغطاة ('+missing.length+')</strong></summary><p class="small muted">الأسباب تبين وضع الجدول الآن. لا يُعاد إسناد الحصص السابقة تلقائيًا.</p>'+table(['الحصة','الفصل','الغائب','السبب'],lines)+'</details>';
@@ -473,7 +601,7 @@ export function enhanceCoverOperations(html){
  if(!sourceLogo)throw Error('Missing official timetable logo');
  replace('<div class="printonly" id="printHeading"></div>','<div class="schedule-raw-print-brand"><img src="'+sourceLogo+'" alt="شعار جدول الذات" width="52" height="52"><div class="printonly" id="printHeading"></div></div>');
  replace('</style></head>',".schedule-raw-print-brand{display:none}@media print{.schedule-raw-print-brand{display:flex;align-items:center;justify-content:center;gap:12px}.schedule-raw-print-brand img{width:52px;height:52px;object-fit:contain}.schedule-raw-print-brand #printHeading{margin:0}#schedulePrintOnly th.schedule-paper-brand{background:#fff!important;border:0;border-bottom:2px solid #738c68;padding:0 0 8px;text-align:right}#schedulePrintOnly .schedule-paper-lockup{display:flex;align-items:center;gap:12px;min-height:64px}#schedulePrintOnly .schedule-paper-lockup img{width:64px;height:64px;object-fit:contain}#schedulePrintOnly .schedule-paper-lockup strong{font-size:15px}#schedulePrintOnly .schedule-paper-lockup span{font-size:12px}}</style></head>");
- replace('</style></head>',".schedule-subject-toggle{display:inline-flex;align-items:center;gap:6px;min-height:38px;white-space:nowrap}.teacher-sort-control{display:inline-flex;align-items:center;gap:6px;font-weight:700;flex-wrap:wrap}.teacher-sort-control select{max-width:100%;min-height:38px}.teacher-order-list{max-height:min(48vh,470px);overflow:auto}.teacher-order-row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 2px;border-bottom:1px solid #dbe2d7}.teacher-order-row>span{overflow-wrap:anywhere}.teacher-order-row>div{display:flex;align-items:center;gap:4px;flex:none}.teacher-order-row input{width:3.1rem;text-align:center;appearance:textfield;padding:4px;min-height:40px}.teacher-order-row button{min-height:40px;min-width:40px;padding:4px}.teacher-order-row button:disabled{opacity:.35}@media print{.teacher-sort-control,.schedule-subject-toggle{display:none!important}}</style></head>");
+ replace('</style></head>',".field[hidden]{display:none!important}.schedule-subject-toggle{display:inline-flex;align-items:center;gap:6px;min-height:38px;white-space:nowrap}.teacher-sort-control{display:inline-flex;align-items:center;gap:6px;font-weight:700;flex-wrap:wrap}.teacher-sort-control select{max-width:100%;min-height:38px}.teacher-order-list{max-height:min(48vh,470px);overflow:auto}.teacher-order-row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 2px;border-bottom:1px solid #dbe2d7}.teacher-order-row>span{overflow-wrap:anywhere}.teacher-order-row>div{display:flex;align-items:center;gap:4px;flex:none}.teacher-order-row input{width:3.1rem;text-align:center;appearance:textfield;padding:4px;min-height:40px}.teacher-order-row button{min-height:40px;min-width:40px;padding:4px}.teacher-order-row button:disabled{opacity:.35}@media print{.teacher-sort-control,.schedule-subject-toggle{display:none!important}}</style></head>");
  replace('ts=data.teachers.filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote)),cs=clashSet()', 'ts=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote)),cs=clashSet()');
  replace('${searchBox()}${daySelect()}', '${searchBox()}${teacherSortToolbar()}${daySelect()}${masterSubjectToggle()}');
  replace('function cell(t,i,clashSet=new Set()){','function cell(t,i,clashSet=new Set(),showSubject=true){');
@@ -493,8 +621,16 @@ export function enhanceCoverOperations(html){
  replace('</style></head>', '.assignment-alert{border-inline-start:4px solid #7B936F}.assignment-alert-warn{background:#fff4eb;border-inline-start-color:#a94322;color:#6b2817}.assignment-alert .toolbar{margin-bottom:0;gap:8px 16px;flex-wrap:wrap}.assignment-alert ul,#assignmentAlertDetails ul{margin:0;padding-inline-start:1.1em;text-align:start;min-width:9em}#assignmentAlertDetails .tablewrap{margin-bottom:12px}@media print{.assignment-alert{display:none!important}}</style></head>');
  replace("</div></section><div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}","</div></section>${assignmentAlert()}<div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}");
  replace("${legend()}<div class=\"tablewrap\"><table class=\"master\">","${dayFilter!=='all'?assignmentAlert(Number(dayFilter)):btn('تنبيهات الإسناد','openAssignmentAlert('+dayIndex(saudiDate())+')')}${legend()}<div class=\"tablewrap\"><table class=\"master\">");
+ replace('&&t.slots[i]&&!t.slots[i].value&&!t.slots[i].note&&!covers.some', '&&!withdrawnThisPeriod(t.id,date,p)&&t.slots[i]&&!t.slots[i].value&&!t.slots[i].note&&!covers.some');
+ replace("const date=absenceDate,task=coverTasks(date).find(x=>x.tid===tid&&x.p===p);if(!task)return toast('الحصة غير موجودة');", "const date=absenceDate,task=coverTasks(date).find(x=>x.tid===tid&&x.p===p);if(!task)return toast('الحصة غير موجودة');if(!task.cover&&priorWithdrawal(task,date)&&!openPeriodForReplacement(date,p))return toast('انتهى وقت الحصة؛ بقيت واقعة الانسحاب محفوظة دون إسناد بأثر رجعي.');");
+ replace("if(date!==absenceDate||!coverCandidates(tid,p,date,data.covers.filter", "if(date!==absenceDate||(!task.cover&&priorWithdrawal(task,date)&&!openPeriodForReplacement(date,p))||!coverCandidates(tid,p,date,data.covers.filter");
+ replace("${btn('واتساب',`whatsCover('${c.sub}')`)}", "${btn('واتساب',`whatsCover('${c.sub}')`)}${!c.completed?btn('رصد انسحاب',`recordAttendance(null,null,'${c.id}')`,'danger'):''}");
+ replace("${btn('إلغاء الغياب',`removeAbsence('${a.id}')`,'danger')}", "${btn('إفادة غياب',`recordAttendance(null,null,null,'${a.id}')`)}${btn('إلغاء الغياب',`removeAbsence('${a.id}')`,'danger')}");
+ replace("<div class=\"small\">${btn('إدارة المراحل والفصول والمواد','openCatalogFromSlot()')}</div>", "<div class=\"small actions\">${btn('إدارة المراحل والفصول والمواد','openCatalogFromSlot()')}${isClass(s.value)&&!s.note?btn('رصد تأخر أو عدم دخول',`recordAttendance('${t.id}',${i})`):''}</div>");
+ replace("function fairTable(){const s=", "function fairTable(){const withdrawals=withdrawalCounts(absenceDate),s=");
+ replace("rows.map(({t,n})=>`<tr><td>${esc(t.name)}</td><td>${n.day}</td>", "rows.map(({t,n})=>`<tr><td>${esc(t.name)}${withdrawals.has(t.id)?'<br><small class=\"badge bad\">حادثة انسحاب · '+withdrawals.get(t.id)+'</small>':''}</td><td>${n.day}</td>");
  replace('function autoPlan(date=absenceDate){','function autoPlan(date=absenceDate){\n const first=firstOpenPeriod(date);');
- replace('  if(task.cover)continue;','  if(task.cover||task.p<first)continue;');
+ replace('  if(task.cover)continue;','  if(task.cover||task.p<first||priorWithdrawal(task,date)&&!openPeriodForReplacement(date,task.p))continue;');
  replace("reason:candidates.length?'البدلاء المتاحون بلغوا الحدود أو أُسندوا إلى حصص أخرى':'لا يوجد بديل متاح ضمن القيود'","reason:''");
  replace(' return {planned,unfilled:unfilled.sort', ' const combined=[...data.covers,...planned], reasons=new Map();\n for(const x of unfilled)if(!x.reason){if(!reasons.has(x.p))reasons.set(x.p,coverExplanation(x,date,combined));x.reason=reasons.get(x.p);}\n return {planned,unfilled:unfilled.sort');
  replace('لا يتغير أي إسناد قائم.</div>','لا يتغير أي إسناد قائم.${firstOpenPeriod(date)?\x60 يبدأ التوزيع من الحصة ${firstOpenPeriod(date)+1}؛ الحصص السابقة لا تتغير.\x60:\x27\x27}</div>');
@@ -503,10 +639,10 @@ export function enhanceCoverOperations(html){
  replace(" if(!g.rows.length)issues.push('أضف إسنادًا واحدًا على الأقل.');"," if(!g.rows.length)issues.push('أضف إسنادًا واحدًا على الأقل.');\n const missing=[...cl].filter(code=>!tot.c.has(code));if(missing.length)issues.push('أضف إسنادًا للفصول غير المكتملة: '+missing.join('، '));");
  replace("${btn('+ تسجيل غياب','addAbsence()','primary')}", "${btn('+ تسجيل غياب','addAbsence()','primary')}${btn('غياب طارئ','lateAbsence()')}");
  replace("${btn('تأكيد تنفيذ الجميع','markAllCovers()')}</div>", "${btn('تأكيد تنفيذ الجميع','markAllCovers()')}${btn('تقرير إقفال الشهر','openCloseout()')}</div>${firstOpenPeriod(absenceDate)?\x60<p class=\"small muted\">التوزيع الآلي لهذا التاريخ يبدأ من الحصة ${firstOpenPeriod(absenceDate)+1}. الإسنادات السابقة تبقى كما هي.</p>\x60:\x27\x27}");
- replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${fairTable()}`;');
+ replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${attendanceJournal(absenceDate)}${fairTable()}`;');
  replace('function pdfCover(){\n const rows=coverReportRows(),chunks=[];', 'function pdfCover(report){\n const rows=report?.rows||coverReportRows(),chunks=[];');
  replace("for(let i=0;i<Math.max(1,rows.length);i+=13)chunks.push(rows.slice(i,i+13));const imgs=[];","for(const part of report?.groups||[{rows,subtitle:report?.subtitle}])for(let i=0;i<Math.max(1,part.rows.length);i+=13)chunks.push({rows:part.rows.slice(i,i+13),subtitle:part.subtitle});const imgs=[];");
- replace("const imgs=[];\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;", "const large=report?.paper==='a3',pageW=large?1190.55:842,pageH=large?841.89:595,imgs=[];let pxW=1600,pxH=1130;if(large){const canvas=renderWeeklyA3(report);pxW=canvas.width;pxH=canvas.height;imgs.push(Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0)));chunks.length=0;}\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;");
+ replace("const imgs=[];\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;", "const large=report?.paper==='a3',letter=report?.paper==='letter',pageW=letter?595.28:large?1190.55:842,pageH=letter?841.89:large?841.89:595,imgs=[];let pxW=1600,pxH=1130;if(large||letter){const canvas=letter?paintAttendanceLetter(report.letter,report.schoolMark):renderWeeklyA3(report);pxW=canvas.width;pxH=canvas.height;imgs.push(Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0)));chunks.length=0;}\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;");
  replace("/MediaBox [0 0 842 595]","/MediaBox [0 0 '+pageW+' '+pageH+']");
  replace("/Subtype /Image /Width 1600 /Height 1130 /ColorSpace","/Subtype /Image /Width '+pxW+' /Height '+pxH+' /ColorSpace");
  replace("842 0 0 595 0 0 cm", "'+pageW+' 0 0 '+pageH+' 0 0 cm");

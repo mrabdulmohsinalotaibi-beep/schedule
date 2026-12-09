@@ -32,6 +32,10 @@ export async function ownAuthDO(storage,req,env){
    });
  }
  if(op==='ready')return j({linked:uid.test(await storage.get('ownerScope')||'')});
+ if(op==='linked-owner-scope'){
+   const scope=await storage.get('ownerScope');
+   return uid.test(scope||'')?j({scope}):j({},409);
+ }
  if(op==='session'||op==='signout'){
    if(!uid.test(x.token||''))return j({},401);
    const k='session:'+await digest(x.token);
@@ -82,6 +86,13 @@ async function prune(storage){
 export function ownLoginEnabled(env){return Boolean(env.OTP_EMAIL&&env.OTP_FROM&&typeof env.OTP_MAC_KEY==='string'&&env.OTP_MAC_KEY.length===64);}
 function call(env,op,payload){const store=env.SCHEDULE.get(env.SCHEDULE.idFromName('owner-login-v1'));return store.fetch(new Request('https://own-login.internal/__scheduleauth/'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}));}
 export function connectOwnLogin(env,scope){return call(env,'link',{scope});}
+// Called only after this Worker's own application-audience JWT authenticates an explicitly configured additional owner identity.
+export async function linkedOwnerScope(env){
+ if(!ownLoginEnabled(env))return false;
+ const r=await call(env,'linked-owner-scope',{});
+ if(!r.ok)return false;
+ const {scope}=await r.json();return uid.test(scope||'')?scope:false;
+}
 export async function ownScope(req,env){
  if(!ownLoginEnabled(env))return false;
  const token=cookie(req,sess);if(!token)return false;

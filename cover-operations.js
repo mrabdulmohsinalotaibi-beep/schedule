@@ -1,5 +1,93 @@
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
+ const printableColumns=['الحصة ١','الحصة ٢','الحصة ٣','الحصة ٤','الحصة ٥','الحصة ٦','الحصة ٧'];
+ function printGrid(kind){
+  const days=data.days, subjects=(slot,fallback='')=>slot?.value?[slot.value,slot.subject||fallback].filter(Boolean).join(' · ')+(slot.note?' *':''):slot?.note?'مراجعة':'—';
+  const footer='* خانة تحتاج مراجعة  |  — لا يوجد إسناد';
+  if(kind==='master'){
+   const wanted=dayFilter==='all'?days.map((_,i)=>i):[Number(dayFilter)];
+   const teachers=data.teachers.filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
+   return {title:'الجدول العام للمعلمين',name:'الجدول-العام.pdf',note:footer,headers:['المعلم',...printableColumns,'النصاب'],widths:[260,...Array(7).fill(150),150],groups:wanted.map(d=>({subtitle:days[d]||'',rows:teachers.map(t=>[t.name,...t.slots.slice(d*7,d*7+7).map(s=>subjects(s)),counts(t).lessons])}))};
+  }
+  if(kind==='teacher'){
+   const t=getT(teacherFilter)||data.teachers[0];if(!t)throw Error('لا يوجد معلم للطباعة');
+   return {title:'جدول المعلم · '+t.name,subtitle:t.subject||'',name:'جدول-المعلم.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows:days.map((d,i)=>[d,...t.slots.slice(i*7,i*7+7).map(s=>subjects(s))])};
+  }
+  if(kind==='classes'){
+   const cl=catalog().classes.find(c=>c.code===classFilter);if(!cl)throw Error('اختر فصلًا للطباعة');
+   const rows=days.map((day,d)=>[day,...Array.from({length:7},(_,p)=>{
+    const i=d*7+p;
+    return data.teachers.filter(t=>t.slots[i].value===cl.code).map(t=>t.name+(t.slots[i].note?' *':'')+(t.slots[i].subject?' · '+t.slots[i].subject:'')).join(' / ')||'—';
+   })]);
+   return {title:'جدول الفصل · '+cl.code,subtitle:classTitle(cl),name:'جدول-الفصل.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows};
+  }
+  if(kind==='teachers'||kind==='reports'){
+   const list=data.teachers.filter(filterT).slice();
+   if(kind==='reports')list.sort((a,b)=>counts(b).lessons-counts(a).lessons);
+   const basic=kind==='teachers';
+   const rows=list.map(t=>{
+    const c=counts(t);
+    return basic?[t.name,t.subject||'—',c.lessons,t.target??'—',c.free]:[t.name,t.subject||'—',c.lessons,c.other,c.free,t.target??'—',t.target==null?'—':c.lessons-t.target,c.uncertain+(t.nameNote?1:0),data.covers.filter(x=>x.sub===t.id).length];
+   });
+   return {title:basic?'قائمة المعلمين':'تقرير أنصبة المعلمين',name:basic?'قائمة-المعلمين.pdf':'تقرير-الأنصبة.pdf',headers:basic?['المعلم','المادة','حصص الفصول','النصاب المستهدف','الخانات الفارغة']:['المعلم','المادة','الحصص','رموز أخرى','فارغ','المستهدف','الفارق','مراجعة','الانتظار'],widths:basic?[400,360,240,250,210]:[260,260,130,140,120,140,130,130,150],rows,note:'النصاب محسوب من حصص الفصول في الجدول.'};
+  }
+  if(kind==='absence')return {title:'بيان حصص الانتظار',subtitle:absenceDate+' · '+(data.days[dayIndex(absenceDate)]||''),name:'انتظار-'+absenceDate+'.pdf',note:'مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',headers:['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'],widths:[160,350,350,400,200],rows:coverReportRows()};
+  throw Error('لا يوجد تقرير قابل للطباعة في هذه الصفحة');
+ }
+ function reportGroups(spec){return spec.groups||[{subtitle:spec.subtitle||'',rows:spec.rows||[]}];}
+ function closeoutPrintSpec(){
+  const [start,end]=closeoutPeriod(),{rows,totals}=schoolCloseout(start,end);
+  return {rows:[...rows,['الإجمالي',...totals]],title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end,headers:closeoutHeaders,widths:[300,290,280,280,310],name:'تقرير-الانتظار-'+start+'-'+end+'.pdf',note:'المنفذة جزء من المسندة · التقرير يشمل السجلات المتاحة في الجدول الحالي'};
+ }
+ let printDeskSpec=null,printDeskFile=null,printDeskUrl='';
+ function openSchedulePrint(){
+  try{
+   printDeskSpec=printGrid(page);printDeskFile=null;printDeskUrl='';
+   const dialog=$('#modal');
+   openModal('طباعة / PDF',`<h3>${esc(printDeskSpec.title)}</h3><p class="small muted">تقدر تحفظ نسخة PDF حتى لو المتصفح ما فتح نافذة الطباعة. على الجوال تقدر تستخدم «مشاركة PDF» ثم «طباعة» إذا ظهرت في قائمة المشاركة.</p><div class="actions">${btn('تحميل PDF',"schedulePdfDesk('download')",'primary')}${btn('مشاركة PDF',"schedulePdfDesk('share')")}${btn('طباعة من المتصفح','printScheduleNative(printDeskSpec)')}</div><div id="printDeskStatus" role="status"></div>`,()=>true);
+   $('#apply').textContent='إغلاق';
+   dialog.addEventListener('close',()=>{
+    const url=printDeskUrl;if(url)setTimeout(()=>URL.revokeObjectURL(url),120000);
+    printDeskFile=null;printDeskUrl='';printDeskSpec=null;clearSchedulePrint();
+   },{once:true});
+  }catch(e){toast(e.message)}
+ }
+ function downloadScheduleFile(file,url=''){
+  const link=document.createElement('a'), temp=!url;
+  link.href=url||URL.createObjectURL(file);link.download=file.name;link.hidden=true;
+  document.body.append(link);link.click();link.remove();
+  if(temp)setTimeout(()=>URL.revokeObjectURL(link.href),120000);
+ }
+ async function schedulePdfDesk(action){
+  const status=$('#printDeskStatus'),spec=printDeskSpec;
+  if(!spec||!status)return;
+  try{
+   printDeskFile||=pdfCover(spec);
+   printDeskUrl||=URL.createObjectURL(printDeskFile);
+   const file=printDeskFile,url=printDeskUrl;
+   status.replaceChildren('إذا ما فتح التحميل، ');
+   const open=document.createElement('a');open.href=url;open.target='_blank';open.rel='noopener';open.textContent='افتح نسخة PDF';
+   status.append(open,' ثم اختر حفظ أو طباعة.');
+   if(action==='share'&&navigator.canShare?.({files:[file]})&&typeof navigator.share==='function'){
+    try{await navigator.share({files:[file],title:spec.title});return}
+    catch(e){if(e.name==='AbortError')return;}
+   }
+   downloadScheduleFile(file,url);
+  }catch(e){status.textContent='تعذر إنشاء PDF: '+e.message;}
+ }
+ function clearSchedulePrint(){document.querySelector('#schedulePrintOnly')?.remove();document.body.classList.remove('schedule-printing');}
+ function printScheduleNative(spec){
+  if(!spec)return;
+  clearSchedulePrint();
+  const el=document.createElement('article');el.id='schedulePrintOnly';el.dir='rtl';
+  const min=spec.widths.reduce((x,y)=>x+y,0);
+  el.innerHTML=reportGroups(spec).map(({rows,subtitle})=>`<section class="schedule-print-page"><h2>${esc(data.school)}</h2><h3>${esc(spec.title)}</h3>${subtitle?'<p>'+esc(subtitle)+'</p>':''}<table><colgroup>${spec.widths.map(n=>'<col style="width:'+100*n/min+'%">').join('')}</colgroup><thead><tr>${spec.headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows.length?rows.map(row=>'<tr>'+row.map(x=>'<td>'+esc(String(x??'—'))+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+spec.headers.length+'">لا توجد بيانات للطباعة</td></tr>'}</tbody></table>${spec.note?'<p>'+esc(spec.note)+'</p>':''}</section>`).join('');
+  document.body.append(el);document.body.classList.add('schedule-printing');
+  // Keep the print-only DOM until the dialog closes. Safari can fire afterprint early.
+  try{el.getBoundingClientRect();window.print()}catch(e){toast('تعذر فتح الطباعة. استخدم تنزيل PDF.');}
+ }
+ function printCloseout(){try{printScheduleNative(closeoutPrintSpec());$('#modal').addEventListener('close',clearSchedulePrint,{once:true});}catch(e){$('#closeoutSummary').textContent=e.message;}}
+
  function assignmentGaps(day){
   if(!Number.isInteger(day)||day<0||day>=data.days.length)return {configured:false,periods:[],missing:0,uncertain:0};
   const rooms=catalog().classes, map=new Map(rooms.map(c=>[c.code,c])), periods=[];
@@ -140,13 +228,13 @@ function clientOperations(){
     dl(name+'.xlsx',workbook,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
    }else{
     const file=pdfCover({rows:[...rows,['الإجمالي',...totals]],title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end,headers:closeoutHeaders,widths:[300,290,280,280,310],name:name+'.pdf',note:'المنفذة جزء من المسندة · التقرير يشمل السجلات المتاحة في الجدول الحالي'});
-    dl(file.name,file,'application/pdf');
+    downloadScheduleFile(file);
    }
   }catch(e){$('#closeoutSummary').textContent=e.message}
  }
  function openCloseout(){
   const begin=absenceDate.slice(0,7)+'-01',end=dateAdd(dateAdd(begin,32).slice(0,7)+'-01',-1);
-  openModal('تقرير إقفال الانتظار',`<div class="two"><div class="field"><label for="closeoutStart">من تاريخ</label><input id="closeoutStart" type="date" value="${esc(begin)}" onchange="renderCloseout()"></div><div class="field"><label for="closeoutEnd">إلى تاريخ</label><input id="closeoutEnd" type="date" value="${esc(end)}" onchange="renderCloseout()"></div></div><p class="small muted">${esc(closeoutNote)}</p><div class="actions">${btn('تنزيل Excel',"exportCloseout('xlsx')",'primary')}${btn('تنزيل PDF',"exportCloseout('pdf')")}</div><div id="closeoutSummary" aria-live="polite"></div>`,()=>true);
+  openModal('تقرير إقفال الانتظار',`<div class="two"><div class="field"><label for="closeoutStart">من تاريخ</label><input id="closeoutStart" type="date" value="${esc(begin)}" onchange="renderCloseout()"></div><div class="field"><label for="closeoutEnd">إلى تاريخ</label><input id="closeoutEnd" type="date" value="${esc(end)}" onchange="renderCloseout()"></div></div><p class="small muted">${esc(closeoutNote)}</p><div class="actions">${btn('تنزيل Excel',"exportCloseout('xlsx')",'primary')}${btn('تنزيل PDF',"exportCloseout('pdf')")}${btn('طباعة التقرير','printCloseout()')}</div><div id="closeoutSummary" aria-live="polite"></div>`,()=>true);
   $('#apply').textContent='إغلاق';renderCloseout();
  }
 }
@@ -157,6 +245,13 @@ function edit(html,from,to){
 }
 export function enhanceCoverOperations(html){
  const replace=(a,b)=>{html=edit(html,a,b)};
+ const nativeOnly='window.print()';
+ const changed=html.split("'"+nativeOnly+"'").length-1;
+ if(changed!==5)throw Error('Printing view changed');
+ replace('</style></head>',"#schedulePrintOnly{display:none}@media print{body.schedule-printing>:not(#schedulePrintOnly){display:none!important}body.schedule-printing dialog::backdrop{display:none!important}#schedulePrintOnly{display:block!important;background:white;color:#18251c;font:11px Arial,sans-serif}#schedulePrintOnly h2,#schedulePrintOnly h3{margin:0 0 6px}#schedulePrintOnly table{table-layout:fixed;width:100%;border-collapse:collapse}#schedulePrintOnly th,#schedulePrintOnly td{border:1px solid #ccd7ca;padding:4px;overflow-wrap:anywhere}#schedulePrintOnly th{background:#e6eee4!important;color:#18251c!important}#schedulePrintOnly thead{display:table-header-group}#schedulePrintOnly .schedule-print-page+.schedule-print-page{break-before:page}}</style></head>");
+ html=html.replaceAll("'"+nativeOnly+"'","'openSchedulePrint()'");
+ replace("'طباعة الانتظار','printCover()'","'طباعة الانتظار','openSchedulePrint()'");
+
  replace('</style></head>', '.assignment-alert{border-inline-start:4px solid #7B936F}.assignment-alert-warn{background:#fff4eb;border-inline-start-color:#a94322;color:#6b2817}.assignment-alert .toolbar{margin-bottom:0;gap:8px 16px;flex-wrap:wrap}.assignment-alert ul,#assignmentAlertDetails ul{margin:0;padding-inline-start:1.1em;text-align:start;min-width:9em}#assignmentAlertDetails .tablewrap{margin-bottom:12px}@media print{.assignment-alert{display:none!important}}</style></head>');
  replace("</div></section><div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}","</div></section>${assignmentAlert()}<div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}");
  replace("${legend()}<div class=\"tablewrap\"><table class=\"master\">","${dayFilter!=='all'?assignmentAlert(Number(dayFilter)):btn('تنبيهات الإسناد','openAssignmentAlert('+dayIndex(saudiDate())+')')}${legend()}<div class=\"tablewrap\"><table class=\"master\">");
@@ -172,12 +267,17 @@ export function enhanceCoverOperations(html){
  replace("${btn('تأكيد تنفيذ الجميع','markAllCovers()')}</div>", "${btn('تأكيد تنفيذ الجميع','markAllCovers()')}${btn('تقرير إقفال الشهر','openCloseout()')}</div>${firstOpenPeriod(absenceDate)?\x60<p class=\"small muted\">التوزيع الآلي لهذا التاريخ يبدأ من الحصة ${firstOpenPeriod(absenceDate)+1}. الإسنادات السابقة تبقى كما هي.</p>\x60:\x27\x27}");
  replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${fairTable()}`;');
  replace('function pdfCover(){\n const rows=coverReportRows(),chunks=[];', 'function pdfCover(report){\n const rows=report?.rows||coverReportRows(),chunks=[];');
+ replace("for(let i=0;i<Math.max(1,rows.length);i+=13)chunks.push(rows.slice(i,i+13));const imgs=[];","for(const part of report?.groups||[{rows,subtitle:report?.subtitle}])for(let i=0;i<Math.max(1,part.rows.length);i+=13)chunks.push({rows:part.rows.slice(i,i+13),subtitle:part.subtitle});const imgs=[];");
+ replace("[headers,...chunks[pg]].entries()","[headers,...chunks[pg].rows].entries()");
  replace("ctx.fillText('بيان حصص الانتظار',1530,124);","ctx.fillText(report?.title||'بيان حصص الانتظار',1530,124);");
- replace("ctx.fillText('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||''),1530,163);","ctx.fillText(report?.subtitle||('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||'')),1530,163);");
- replace("const widths=[160,350,350,400,200],right=1530,headers=['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];","const widths=report?.widths||[160,350,350,400,200],right=1530,headers=report?.headers||['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];");
- replace("ctx.fillText(String(row[j]||'—'),","ctx.fillText(String(row[j]??'—'),");
+ replace("ctx.fillText('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||''),1530,163);","ctx.fillText((chunks[pg].subtitle??report?.subtitle)||('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||'')),1530,163);");
+ replace("const widths=[160,350,350,400,200],right=1530,headers=['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];","const widths=report?.widths||[160,350,350,400,200],right=1530,headers=report?.headers||['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];if(widths.length!==headers.length)throw Error('تعذر مطابقة أعمدة التقرير');");
+ replace("ctx.fillText(String(row[j]||'—'),x-14,y+36,widths[j]-25);","ctx.font=(ri===0?'bold ':'')+'22px Arial';const raw=String(row[j]??'—'),room=widths[j]-18;const words=raw.split(/\\s+/);const lines=[];let line='';for(const word of words){const candidate=line?line+' '+word:word;if(line&&ctx.measureText(candidate).width>room){lines.push(line);line=word;}else line=candidate;}if(line)lines.push(line);if(lines.length>2)lines.splice(1,lines.length-1,lines.slice(1).join(' '));for(let k=0;k<lines.length;k++)ctx.fillText(lines[k],x-9,y+(lines.length===1?35:24+23*k),room);");
  replace("ctx.fillText('مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',","ctx.fillText(report?.note||'مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',");
+ replace("ctx.fillText('جداول الذات | '+(pg+1)+' / '+chunks.length,1530,1100);","ctx.fillText('جدول الذات | صفحة '+(pg+1)+' من '+chunks.length,1530,1100);");
  replace("new File(parts,'انتظار-'+absenceDate+'.pdf'","new File(parts,report?.name||('انتظار-'+absenceDate+'.pdf')");
+ replace("if(!download&&navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:'بيان حصص الانتظار'});return}", "if(!download&&navigator.canShare?.({files:[file]})&&typeof navigator.share==='function'){try{await navigator.share({files:[file],title:'بيان حصص الانتظار'});return}catch(e){if(e.name==='AbortError')return}}");
+ replace("dl(file.name,file,'application/pdf');if(!download)", "downloadScheduleFile(file);if(!download)");
  replace('function xlsxWorkbook(rows){','function xlsxWorkbook(rows,numeric=false){');
  replace('r.map((v,j)=>`<c r="${xlCol(j)}${i+1}" t="inlineStr"', 'r.map((v,j)=>numeric&&typeof v===\x27number\x27?`<c r="${xlCol(j)}${i+1}"><v>${v}</v></c>`:`<c r="${xlCol(j)}${i+1}" t="inlineStr"');
  const start=html.indexOf('function addAbsence(){'),end=html.indexOf('function removeAbsence(',start);

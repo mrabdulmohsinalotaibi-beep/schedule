@@ -16,7 +16,8 @@ function createSchedulePeerSync({onPeer,onMessage}){
 }
 const localMode=`);
 const legacyUI=JSON.parse(readFileSync('ui-legacy.js','utf8').trim().slice(15).replace(/;$/,''));
-const src=readFileSync('worker.js','utf8').replace("import UI from './ui.js';",'const UI='+JSON.stringify(html)+';').replace("import LEGACY_UI from './ui-legacy.js';",'const LEGACY_UI='+JSON.stringify(legacyUI)+';').replace("import { DurableObject } from 'cloudflare:workers';","class DurableObject{}").replace("const HOST='schedule.athat.app'","const HOST='127.0.0.1'");
+const ops=readFileSync('cover-operations.js','utf8').replace('export function enhanceCoverOperations','function enhanceCoverOperations');
+const src=readFileSync('worker.js','utf8').replace(/^import .*cover-operations\.js';/m,()=>ops).replace(/^import .*own-login\.js';/m,'const ownAuthDO=()=>{},ownLoginEnabled=()=>false,ownLoginRoute=()=>null,connectOwnLogin=()=>null,ownScope=()=>false;').replace("import UI from './ui.js';",'const UI='+JSON.stringify(html)+';').replace("import LEGACY_UI from './ui-legacy.js';",'const LEGACY_UI='+JSON.stringify(legacyUI)+';').replace("import { DurableObject } from 'cloudflare:workers';","class DurableObject{}").replace("const HOST='schedule.athat.app'","const HOST='127.0.0.1'");
 const kp=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const jwk={...await crypto.subtle.exportKey('jwk',kp.publicKey),kid:'fixture-key'};
 const native=globalThis.fetch;globalThis.fetch=(input,init)=>String(input).endsWith('/cdn-cgi/access/certs')?Promise.resolve(Response.json({keys:[jwk]})):native(input,init);

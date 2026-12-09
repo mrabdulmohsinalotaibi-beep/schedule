@@ -1,0 +1,168 @@
+// Shared by the legacy and device-local timetable. None of these views upload data.
+function clientOperations(){
+ function firstOpenPeriod(date){
+  return (data.absences||[]).filter(a=>a.date===date&&Number.isInteger(a.lateFrom)&&a.lateFrom>0&&a.lateFrom<7).reduce((p,a)=>Math.max(p,a.lateFrom),0);
+ }
+ function lateAbsence(){addAbsence(true)}
+ function setLatePeriods(){
+  const start=Number($('#absFrom').value);
+  for(let p=0;p<7;p++)$('#absP'+p).checked=p>=start;
+ }
+ function syncLateDate(date){return date===absenceDate&&dayIndex(date)>=0&&dayIndex(date)<5}
+ function coverExplanation(task,date,covers){
+  if(task.note)return 'رمز الفصل بحاجة للمراجعة';
+  const abs=new Set(data.absences.filter(a=>a.date===date&&absencePeriods(a).includes(task.p)).map(a=>a.t));
+  const idx=7*dayIndex(date)+task.p, config=coverConfig(date), groups=new Map();
+  let available=0;
+  for(const t of data.teachers){
+   if(t.id===task.tid)continue;
+   const slot=t.slots[idx];
+   const n=coverCounts(t.id,date,covers);
+   const reason=abs.has(t.id)?'غياب في الحصة':t.coverExempt||temporarilyExempt(t,date)?'استثناء من الانتظار':periodUnavailable(t,idx)?'وقت محجوز':slot?.note?'جدول بحاجة للمراجعة':!slot||slot.value?'مشغول في الجدول':covers.some(c=>c.sub===t.id&&c.date===date&&c.p===task.p)?'انتظار آخر في الحصة':config.daily&&n.day>=config.daily?'بلغ حد اليوم':config.weekly&&n.week>=config.weekly?'بلغ حد الأسبوع':'';
+   if(reason)groups.set(reason,(groups.get(reason)||0)+1);else available++;
+  }
+  return available?'متاح الآن: '+available+' · اختر بديلًا أو وزّع المتبقي':([...groups].map(([x,n])=>x+': '+n).join(' • ')||'لا يوجد معلم آخر في الجدول');
+ }
+ function pendingCoverage(tasks,date){
+  const first=firstOpenPeriod(date),missing=tasks.filter(x=>!x.cover);
+  if(!missing.length)return '';
+  const summaries=new Map(),need=missing.filter(x=>x.p>=first).length;
+  const lines=missing.map(x=>{
+   const key=x.p+':'+(x.note?'مراجعة':'عادي');
+   if(!summaries.has(key))summaries.set(key,coverExplanation(x,date,data.covers));
+   const reason=x.p<first?'حصة سابقة · خارج التوزيع الآلي':summaries.get(key);
+   return '<tr><td>'+String(x.p+1)+'</td><td>'+esc(x.value)+'</td><td>'+esc(getT(x.tid)?.name||'—')+'</td><td>'+esc(reason)+'</td></tr>';
+  }).join('');
+  return '<details class="panel" '+(need?'open':'')+'><summary><strong>الحصص غير المغطاة ('+missing.length+')</strong></summary><p class="small muted">الأسباب تبين وضع الجدول الآن. لا يُعاد إسناد الحصص السابقة تلقائيًا.</p>'+table(['الحصة','الفصل','الغائب','السبب'],lines)+'</details>';
+ }
+ function schoolSetup(g,cl,tot){
+  const catalogData=catalog(),missing=cl.filter(c=>!tot.c.has(c.code));
+  return `<section class="panel" id="setupGuide"><h2>تهيئة المدرسة</h2><div class="stats">
+   <div class="stat"><strong>١. المعلمون</strong><small>${data.teachers.length?data.teachers.length+' معلمًا':'أضف المعلمين وأنصبتهم'}</small><div>${btn('فتح المعلمين',"go('teachers')")}</div></div>
+   <div class="stat"><strong>٢. الفصول والمواد</strong><small>${cl.length} فصل · ${catalogData.subjects.length} مادة</small><div>${btn('فتح الفصول والمواد',"go('catalog')")}</div></div>
+   <div class="stat"><strong>٣. الإسنادات</strong><small>${cl.length-missing.length} من ${cl.length} فصل له إسناد</small><div>${btn('إضافة إسناد','editRequirement()')}</div></div>
+   </div>${missing.length?'<div class="notice">فصول بلا إسناد: '+missing.map(c=>esc(classTitle(c))).join('، ')+'</div>':''}
+   <p class="small muted">بعد إكمال الخطوات أنشئ مسودة وراجعها قبل اعتمادها. إضافة الإسنادات لا تغيّر جدولك الحالي.</p></section>`;
+ }
+ const closeoutHeaders=['التاريخ','المطلوبة المسجلة','المسندة','المنفذة','غير المغطاة'];
+ const closeoutNote='المنفذة جزء من المسندة. يعرض التقرير أيامًا لها سجلات فقط؛ لا يعني غياب سجل عدم وجود غياب. البيانات السابقة المؤرشفة في ملفات فصل مستقلة ليست ضمن النطاق.';
+ function validCloseoutDate(d){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return false;
+  const n=new Date(d+'T12:00:00Z');
+  return Number.isFinite(n.getTime())&&n.toISOString().slice(0,10)===d;
+ }
+ function schoolCloseout(start,end){
+  if(!validCloseoutDate(start)||!validCloseoutDate(end)||start>end)throw Error('اختر تاريخ بداية ونهاية صحيحين');
+  if((Date.parse(end)-Date.parse(start))/86400000>366)throw Error('اختر فترة لا تتجاوز سنة');
+  const days=new Map(), byKey=new Map(), key=(v,p)=>JSON.stringify([v.date,v.t,p]);
+  for(const a of data.absences){
+   if(!inRange(a.date,start,end)||!validCloseoutDate(a.date))continue;
+   const d=dayIndex(a.date),t=getT(a.t);
+   if(d>4||d<0)continue;
+   for(const p of absencePeriods(a)){
+    const slot=a.lessonSnapshot?.[p]||t?.slots[d*7+p];
+    if(slot&&isClass(slot.value))byKey.set(key(a,p),{date:a.date});
+   }
+  }
+  for(const c of data.covers){
+   if(inRange(c.date,start,end)&&validCloseoutDate(c.date)){
+    const k=key(c,c.p),v=byKey.get(k);
+    byKey.set(k,{date:c.date,assigned:true,done:v?.done===true||c.completed===true});
+   }
+  }
+  const totals=[0,0,0,0];
+  for(const v of byKey.values()){
+   if(!days.has(v.date))days.set(v.date,[0,0,0,0]);
+   const n=days.get(v.date);n[0]++;n[1]+=Number(v.assigned===true);n[2]+=Number(v.done===true);n[3]+=Number(!v.assigned);
+  }
+  const rows=[...days.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([d,n])=>{for(let i=0;i<n.length;i++)totals[i]+=n[i];return [d,...n]});
+  return {rows,totals};
+ }
+ function closeoutPeriod(){return [$('#closeoutStart').value,$('#closeoutEnd').value]}
+ function renderCloseout(){
+  const el=$('#closeoutSummary');
+  try{
+   const report=schoolCloseout(...closeoutPeriod());
+   el.innerHTML=report.rows.length?table(closeoutHeaders,[...report.rows,['الإجمالي',...report.totals]].map(r=>'<tr>'+r.map(x=>'<td>'+esc(String(x))+'</td>').join('')+'</tr>').join('')):'<p>لا توجد حصص انتظار مسجلة في هذه الفترة.</p>';
+  }catch(e){el.textContent=e.message}
+ }
+ function exportCloseout(type){
+  try{
+   const [start,end]=closeoutPeriod(),{rows,totals}=schoolCloseout(start,end);
+   const name='تقرير-الانتظار-'+start+'-'+end;
+   if(type==='xlsx'){
+    const workbook=xlsxWorkbook([[data.school],['تقرير إقفال الانتظار',start,end],closeoutHeaders,...rows,['الإجمالي',...totals],[closeoutNote]],true);
+    dl(name+'.xlsx',workbook,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+   }else{
+    const file=pdfCover({rows:[...rows,['الإجمالي',...totals]],title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end,headers:closeoutHeaders,widths:[300,290,280,280,310],name:name+'.pdf',note:'المنفذة جزء من المسندة · التقرير يشمل السجلات المتاحة في الجدول الحالي'});
+    dl(file.name,file,'application/pdf');
+   }
+  }catch(e){$('#closeoutSummary').textContent=e.message}
+ }
+ function openCloseout(){
+  const begin=absenceDate.slice(0,7)+'-01',end=dateAdd(dateAdd(begin,32).slice(0,7)+'-01',-1);
+  openModal('تقرير إقفال الانتظار',`<div class="two"><div class="field"><label for="closeoutStart">من تاريخ</label><input id="closeoutStart" type="date" value="${esc(begin)}" onchange="renderCloseout()"></div><div class="field"><label for="closeoutEnd">إلى تاريخ</label><input id="closeoutEnd" type="date" value="${esc(end)}" onchange="renderCloseout()"></div></div><p class="small muted">${esc(closeoutNote)}</p><div class="actions">${btn('تنزيل Excel',"exportCloseout('xlsx')",'primary')}${btn('تنزيل PDF',"exportCloseout('pdf')")}</div><div id="closeoutSummary" aria-live="polite"></div>`,()=>true);
+  $('#apply').textContent='إغلاق';renderCloseout();
+ }
+}
+const additions=clientOperations.toString().slice(clientOperations.toString().indexOf('{')+1,clientOperations.toString().lastIndexOf('}'));
+function edit(html,from,to){
+ if(!html.includes(from))throw Error('Required timetable view anchor missing');
+ return html.replace(from,()=>to);
+}
+export function enhanceCoverOperations(html){
+ const replace=(a,b)=>{html=edit(html,a,b)};
+ replace('function autoPlan(date=absenceDate){','function autoPlan(date=absenceDate){\n const first=firstOpenPeriod(date);');
+ replace('  if(task.cover)continue;','  if(task.cover||task.p<first)continue;');
+ replace("reason:candidates.length?'البدلاء المتاحون بلغوا الحدود أو أُسندوا إلى حصص أخرى':'لا يوجد بديل متاح ضمن القيود'","reason:''");
+ replace(' return {planned,unfilled:unfilled.sort', ' const combined=[...data.covers,...planned], reasons=new Map();\n for(const x of unfilled)if(!x.reason){if(!reasons.has(x.p))reasons.set(x.p,coverExplanation(x,date,combined));x.reason=reasons.get(x.p);}\n return {planned,unfilled:unfilled.sort');
+ replace('لا يتغير أي إسناد قائم.</div>','لا يتغير أي إسناد قائم.${firstOpenPeriod(date)?\x60 يبدأ التوزيع من الحصة ${firstOpenPeriod(date)+1}؛ الحصص السابقة لا تتغير.\x60:\x27\x27}</div>');
+ replace("if(!ts.length)return toast('لا يوجد بديل متاح ضمن القيود');","if(!ts.length)return toast(coverExplanation(task,date,pool));");
+ replace('return `<section class="panel"><h2>إنشاء جدول دراسي آلي','return schoolSetup(g,cl,tot)+`<section class="panel"><h2>إنشاء جدول دراسي آلي');
+ replace(" if(!g.rows.length)issues.push('أضف إسنادًا واحدًا على الأقل.');"," if(!g.rows.length)issues.push('أضف إسنادًا واحدًا على الأقل.');\n const missing=[...cl].filter(code=>!tot.c.has(code));if(missing.length)issues.push('أضف إسنادًا للفصول غير المكتملة: '+missing.join('، '));");
+ replace("${btn('+ تسجيل غياب','addAbsence()','primary')}", "${btn('+ تسجيل غياب','addAbsence()','primary')}${btn('غياب طارئ','lateAbsence()')}");
+ replace("${btn('تأكيد تنفيذ الجميع','markAllCovers()')}</div>", "${btn('تأكيد تنفيذ الجميع','markAllCovers()')}${btn('تقرير إقفال الشهر','openCloseout()')}</div>${firstOpenPeriod(absenceDate)?\x60<p class=\"small muted\">التوزيع الآلي لهذا التاريخ يبدأ من الحصة ${firstOpenPeriod(absenceDate)+1}. الإسنادات السابقة تبقى كما هي.</p>\x60:\x27\x27}");
+ replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${fairTable()}`;');
+ replace('function pdfCover(){\n const rows=coverReportRows(),chunks=[];', 'function pdfCover(report){\n const rows=report?.rows||coverReportRows(),chunks=[];');
+ replace("ctx.fillText('بيان حصص الانتظار',1530,124);","ctx.fillText(report?.title||'بيان حصص الانتظار',1530,124);");
+ replace("ctx.fillText('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||''),1530,163);","ctx.fillText(report?.subtitle||('التاريخ: '+absenceDate+' | '+(data.days[dayIndex(absenceDate)]||'')),1530,163);");
+ replace("const widths=[160,350,350,400,200],right=1530,headers=['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];","const widths=report?.widths||[160,350,350,400,200],right=1530,headers=report?.headers||['الحصة','الفصل والمادة','المعلم الغائب','المعلم البديل','الحالة'];");
+ replace("ctx.fillText(String(row[j]||'—'),","ctx.fillText(String(row[j]??'—'),");
+ replace("ctx.fillText('مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',","ctx.fillText(report?.note||'مسؤول الانتظار: ...........................      اعتماد الإدارة: ...........................',");
+ replace("new File(parts,'انتظار-'+absenceDate+'.pdf'","new File(parts,report?.name||('انتظار-'+absenceDate+'.pdf')");
+ replace('function xlsxWorkbook(rows){','function xlsxWorkbook(rows,numeric=false){');
+ replace('r.map((v,j)=>`<c r="${xlCol(j)}${i+1}" t="inlineStr"', 'r.map((v,j)=>numeric&&typeof v===\x27number\x27?`<c r="${xlCol(j)}${i+1}"><v>${v}</v></c>`:`<c r="${xlCol(j)}${i+1}" t="inlineStr"');
+ const start=html.indexOf('function addAbsence(){'),end=html.indexOf('function removeAbsence(',start);
+ if(start<0||end<0)throw Error('Missing absence editor');
+ html=html.slice(0,start)+additions+'\n'+lateEditor.toString().replace('function lateEditor(', 'function addAbsence(')+'\n'+html.slice(end);
+ return html;
+}
+
+function lateEditor(late=false){
+ const date=absenceDate, ts=data.teachers.filter(t=>!data.absences.some(a=>a.t===t.id&&a.date===date));
+ if(!ts.length)return toast('لا يوجد معلم متاح للتسجيل');
+ if(!syncLateDate(date))return toast('اختر يومًا دراسيًا');
+ const current=firstOpenPeriod(date);
+ const choices=Array.from({length:7},(_,p)=>[String(p),'الحصة '+(p+1)+' · '+periodTime(p)]);
+ const checked=p=>late?p>=Math.max(2,current):true;
+ const html=`<div class="field"><label for="absT">المعلم</label><select id="absT">${options(ts.map(t=>[t.id,t.name]),'')}</select></div>
+ <div class="field"><label for="absReason">السبب / نوع الغياب</label><input id="absReason" maxlength="180"></div>
+ ${late?`<div class="field"><label for="absFrom">بداية الغياب</label><select id="absFrom" onchange="setLatePeriods()">${options(choices,String(Math.max(2,current)))}</select></div><p class="notice">اختر الحصة التي بدأ عندها الغياب. التوزيع يحافظ على الإسنادات القائمة ويغطي الحصص المتبقية فقط.</p>`:''}
+ <div class="field"><label>الحصص المشمولة (ألغ التحديد للغياب الجزئي)</label><div class="actions">${Array.from({length:7},(_,p)=>`<label><input type="checkbox" class="check" id="absP${p}" ${checked(p)?'checked':''}> ${p+1}</label>`).join('')}</div></div>`;
+ openModal(late?'تسجيل غياب طارئ':'تسجيل غياب أو استئذان',html,()=>{
+  const t=$('#absT').value,reason=$('#absReason').value.trim(),from=late?Number($('#absFrom').value):0;
+  if(!syncLateDate(date)||!getT(t)||data.absences.some(a=>a.t===t&&a.date===date))throw Error('تغيرت بيانات اليوم؛ أعد فتح تسجيل الغياب');
+  const periods=Array.from({length:7},(_,p)=>p).filter(p=>p>=from&&$('#absP'+p).checked);
+  if(!periods.length)throw Error('حدد حصة واحدة على الأقل من بداية الغياب');
+  const clashes=data.covers.filter(c=>c.date===date&&c.sub===t&&periods.includes(c.p));
+  if(clashes.some(c=>c.completed))throw Error('ضمن الحصص المختارة انتظار منفذ لهذا المعلم. راجع بداية الغياب؛ لم يتغير أي إسناد.');
+  if(clashes.length&&!confirm('المعلم الغائب مكلّف بانتظار في الحصص: '+clashes.map(c=>c.p+1).join('، ')+' ضمن مدة الغياب. هل تحفظ الغياب وتعيد هذه الحصص فقط إلى قائمة غير المغطاة؟ الإسنادات الأخرى تبقى كما هي.'))return false;
+  const ids=new Set(clashes.map(c=>c.id));
+  commit(late?'تسجيل غياب طارئ':'تسجيل غياب أو استئذان',()=>{
+   data.absences.push({id:id(),date,t,reason,periods,...(late?{lateFrom:from}:{}),lessonSnapshot:clone(getT(t).slots.slice(dayIndex(date)*7,dayIndex(date)*7+7))});
+   if(ids.size)data.covers=data.covers.filter(c=>!ids.has(c.id));
+  });
+  if(late)toast('تم تسجيل الغياب. استخدم «توزيع آلي عادل» لتغطية المتبقي.');
+  return true;
+ });
+}

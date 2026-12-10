@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import {createDeputyCoverPolicy} from './deputy-cover-policy.js';
+const date='2026-12-10',schoolId='school-demo';
+const slots=Array.from({length:35},()=>({value:'1/1',subject:'رياضيات',note:'خاص'}));
+const t1={id:'t1',name:'أحمد التجريبي',phone:'PRIVATE_PHONE',slots}, t2={id:'t2',name:'علي التجريبي',slots};
+const state={schoolId,school:'مدرسة التجربة',teachers:[t1,t2],settings:{private:'PRIVATE_SETTINGS'},attendanceIncidents:{x:'PRIVATE_INCIDENT'},
+ absences:[{date,t:'t1',periods:[0,1,2],returned:{from:2},reason:'PRIVATE_REASON'}],covers:[{id:'done1',t:'t1',sub:'t2',date,p:0,completed:true}]};
+let saved=null;
+const p=createDeputyCoverPolicy({ownerState:()=>state,coverCandidates:()=>[{t:t2}],createCover:(task,sub,date)=>({t:task.tid,p:task.p,sub,date}),saveCover:x=>(saved=x),now:()=>true});
+const session={actor:'deputy-1',role:'cover-deputy',schoolId,active:true,from:date,until:date};
+const copy=JSON.stringify(state);
+const view=p.snapshot(session,date);
+assert.deepEqual(view.tasks.map(x=>x.period),[0,1]);assert.doesNotMatch(JSON.stringify(view),/PRIVATE/);
+for(const s of [null,{...session,active:false},{...session,schoolId:'elsewhere'},{...session,role:'owner'}])assert.throws(()=>p.snapshot(s,date));
+assert.throws(()=>p.snapshot(session,'2026-12-09'));
+const action={op:'assign',date,teacher:'t1',period:1,substitute:'t2',expectedCover:null};
+for(const a of [{...action,op:'edit-slot'},{...action,slots:[]},{...action,teacher:'t2'},{...action,substitute:'t1'},{...action,period:2},{...action,period:0,expectedCover:'done1'},{...action,expectedCover:'stale'}])assert.throws(()=>p.change(session,a));
+assert.equal(saved,null);
+p.change(session,action);
+assert.deepEqual(saved,{previousId:null,date,teacher:'t1',period:1,cover:{t:'t1',p:1,sub:'t2',date},actor:'deputy-1'});
+assert.equal(JSON.stringify(state),copy);
+console.log('PASS: authorized deputy view and cover intent; no private details, cross-school or expired access, schedule changes, stale/confirmed/returned-period edits.');

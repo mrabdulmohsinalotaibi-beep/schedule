@@ -2,6 +2,65 @@ import {attendanceLetterAssets} from './attendance-letter-assets.js';
 // Shared by the legacy and device-local timetable. None of these views upload data.
 function clientOperations(){
  function attendanceRecords(){return Object.values(data.attendanceIncidents||{}).filter(x=>x&&typeof x==='object'&&typeof x.id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(x.id))}
+ function teacherReturnPlan(a,first){
+  const periods=absencePeriods(a);
+  if(!Number.isInteger(first)||first<0||first>=7||!periods.length)return null;
+  const own=data.covers.filter(c=>c.date===a.date&&c.t===a.t);
+  return {missed:periods.filter(p=>p<first),earlier:own.filter(c=>c.p<first&&!c.completed).sort((x,y)=>x.p-y.p),
+   canceled:own.filter(c=>c.p>=first&&!c.completed).sort((x,y)=>x.p-y.p),blocked:own.filter(c=>c.p>=first&&c.completed)};
+ }
+ function openTeacherReturn(aid){
+  const a=data.absences.find(x=>x.id===aid&&x.date===absenceDate&&!x.returned);
+  if(!a||a.date>saudiDate()||!absencePeriods(a).length)return toast('سجل الغياب غير متاح لتسجيل العودة.');
+  if(conflict||(typeof writableHere==='function'&&!writableHere()))return toast('تعذّر التعديل قبل تأمين الحفظ.');
+  const date=a.date,tid=a.t;
+  const choices=Array.from({length:7},(_,p)=>[String(p),'الحصة '+(p+1)+' · '+periodTime(p)]);
+  const fingerprint=()=>JSON.stringify([data.absences.find(x=>x.id===aid),data.covers.filter(c=>c.date===date&&c.t===tid)]);
+  const before=fingerprint();
+  const renderReturn=()=>{
+   const raw=$('#teacherReturnPeriod').value,first=raw===''?-1:Number(raw), plan=teacherReturnPlan(a,first);
+   const display=$('#teacherReturnPreview');
+   if(!plan){display.innerHTML='';return;}
+   const missed=plan.missed.length?plan.missed.map(p=>p+1).join('، '):'لا توجد';
+   if(plan.blocked.length){
+    display.innerHTML='<p class="notice">في الحصة '+esc(plan.blocked.map(c=>c.p+1).join('، '))+' انتظار مؤكّد التنفيذ. اختر أول حصة استلمها المعلم فعلًا؛ لن يُلغى أي تنفيذ مؤكّد.</p>';
+    return;
+   }
+   display.innerHTML='<p>الغياب يبقى في الحصص: <strong>'+esc(missed)+'</strong><br>الانتظار الذي سيُلغى بسبب عودة المعلم: <strong>'+esc(plan.canceled.length)+'</strong>.</p>'+
+    (plan.earlier.length?'<p class="small">حدّد ما نُفّذ فعليًا من الإسنادات السابقة غير المؤكدة:</p>'+plan.earlier.map((c,i)=>'<div class="field"><label for="returnOutcome'+i+'">الحصة '+(c.p+1)+' · '+esc(getT(c.sub)?.name||c.subName||'البديل')+'</label><select id="returnOutcome'+i+'">'+options([['','اختر الحالة'],['done','نفّذ الانتظار'],['not-done','لم ينفّذ الانتظار']],'')+'</select></div>').join(''):'');
+  };
+  openModal('تسجيل حضور المعلم أثناء الدوام','<p><strong>'+esc(getT(tid)?.name||'المعلم')+'</strong></p>'+
+   '<div class="field"><label for="teacherReturnPeriod">أول حصة يستلمها المعلم بعد حضوره</label><select id="teacherReturnPeriod">'+options([['','اختر الحصة'],...choices],'')+'</select></div>'+
+   '<p class="small muted">الانتظار المؤكّد يبقى محسوبًا. الإسنادات التي لم تُنفّذ لا تُحسب على المعلمين.</p><div id="teacherReturnPreview" aria-live="polite"></div>',()=>{
+    if(conflict||(typeof writableHere==='function'&&!writableHere())||date!==absenceDate||before!==fingerprint())throw Error('تغيّر السجل؛ أعد فتح تسجيل الحضور.');
+    const raw=$('#teacherReturnPeriod').value,first=raw===''?-1:Number(raw),plan=teacherReturnPlan(a,first);
+    if(!plan)throw Error('اختر أول حصة استلمها المعلم بعد حضوره.');
+    if(plan.blocked.length)throw Error('لا يمكن إلغاء انتظار مؤكّد التنفيذ.');
+    const results=plan.earlier.map((c,i)=>[c,$('#returnOutcome'+i).value]);
+    if(results.some(([,v])=>v!=='done'&&v!=='not-done'))throw Error('حدّد ما نُفّذ من حصص الانتظار السابقة.');
+    const canceled=[...plan.canceled.map(c=>[c,'return']),...results.filter(([,v])=>v==='not-done')];
+    const ids=new Set(canceled.map(([c])=>c.id)),stamp=new Date().toISOString();
+    const summary=canceled.map(([c,why])=>({p:c.p,subName:getT(c.sub)?.name||c.subName||'—',classCode:c.classCode||a.lessonSnapshot?.[c.p]?.value||'',why}));
+    commit('تسجيل حضور المعلم أثناء الدوام',()=>{
+     a.periods=plan.missed;
+     a.returned={from:first,at:stamp,canceled:summary};
+     results.filter(([,v])=>v==='done').forEach(([c])=>{c.completed=true;c.completedAt=stamp;});
+     data.covers=data.covers.filter(c=>!ids.has(c.id));
+    });
+    return true;
+   });
+  $('#teacherReturnPeriod').addEventListener('change',renderReturn);
+ }
+ function teacherReturnRows(date=absenceDate){
+  return data.absences.filter(a=>a.date===date&&Number.isInteger(a.returned?.from)&&a.returned.from>=0&&a.returned.from<7);
+ }
+ function teacherReturnJournal(date=absenceDate){
+  const rows=teacherReturnRows(date);
+  if(!rows.length)return '';
+  return '<section class="panel"><h2>الحضور أثناء الدوام</h2>'+
+   table(['المعلم','استلم من','الغياب المسجّل','إسنادات لم تُحتسب'],rows.map(a=>'<tr><td>'+esc(getT(a.t)?.name||'معلم سابق')+'</td><td>الحصة '+(a.returned.from+1)+'</td><td>'+esc(absencePeriods(a).map(p=>p+1).join('، ')||'لا يوجد')+'</td><td>'+
+    (Array.isArray(a.returned.canceled)?a.returned.canceled.map(c=>'<div>الحصة '+esc(Number(c.p)+1)+' · '+esc(c.subName)+' · '+(c.why==='return'?'أُلغي لحضور المعلم':'لم يُنفّذ')+'</div>').join(''):'')+'</td></tr>').join(''))+'</section>';
+ }
  function incidentType(x){return x.kind==='delay'?'التأخر عن الحصة':x.kind==='withdrawal'?'عدم تنفيذ الانتظار':x.kind==='absence'?'الغياب عن الدوام':'عدم دخول الحصة'}
  function withdrawnThisPeriod(tid,date,p){return attendanceRecords().some(x=>x.kind==='withdrawal'&&x.tid===tid&&x.date===date&&x.p===p)}
  function priorWithdrawal(task,date){return attendanceRecords().some(x=>x.kind==='withdrawal'&&x.absent===task.tid&&x.date===date&&x.p===task.p)}
@@ -11,7 +70,7 @@ function clientOperations(){
  function recordAttendance(tid,index,cid,aid){
   if(conflict||(typeof writableHere==='function'&&!writableHere()))return toast('تعذّر الرصد قبل تأمين الحفظ.');
   const cover=cid?data.covers.find(c=>c.id===cid):null,a=aid?data.absences.find(x=>x.id===aid):null;
-  if(cid&&!cover||aid&&!a||cover?.completed)return toast('السجل غير متاح، أو أن التنفيذ مؤكّد. ألغِ تأكيد التنفيذ أولًا إذا كان خاطئًا.');
+  if(cid&&!cover||aid&&(!a||a.returned)||cover?.completed)return toast('السجل غير متاح، أو أن التنفيذ مؤكّد. ألغِ تأكيد التنفيذ أولًا إذا كان خاطئًا.');
   const teacher=getT(cover?.sub||a?.t||tid),slot=cover||a?null:teacher?.slots[index];
   if(!teacher||(!cover&&!a&&(!slot||!isClass(slot.value)||slot.note)))return toast('لا توجد حصة أصلية مؤكدة. تحقّق من الإسناد أولًا.');
   const p=cover?.p??(a?null:index%7), day=slot?Math.floor(index/7):null;
@@ -707,7 +766,9 @@ export function enhanceCoverOperations(html){
  replace("const date=absenceDate,task=coverTasks(date).find(x=>x.tid===tid&&x.p===p);if(!task)return toast('الحصة غير موجودة');", "const date=absenceDate,task=coverTasks(date).find(x=>x.tid===tid&&x.p===p);if(!task)return toast('الحصة غير موجودة');if(!task.cover&&priorWithdrawal(task,date)&&!openPeriodForReplacement(date,p))return toast('انتهى وقت الحصة؛ بقيت واقعة الانسحاب محفوظة دون إسناد بأثر رجعي.');");
  replace("if(date!==absenceDate||!coverCandidates(tid,p,date,data.covers.filter", "if(date!==absenceDate||(!task.cover&&priorWithdrawal(task,date)&&!openPeriodForReplacement(date,p))||!coverCandidates(tid,p,date,data.covers.filter");
  replace("${btn('واتساب',`whatsCover('${c.sub}')`)}", "${btn('واتساب',`whatsCover('${c.sub}')`)}${!c.completed?btn('رصد انسحاب',`recordAttendance(null,null,'${c.id}')`,'danger'):''}");
- replace("${btn('إلغاء الغياب',`removeAbsence('${a.id}')`,'danger')}", "${btn('إفادة غياب',`recordAttendance(null,null,null,'${a.id}')`)}${btn('إلغاء الغياب',`removeAbsence('${a.id}')`,'danger')}");
+ replace("${btn('إلغاء الغياب',`removeAbsence('${a.id}')`,'danger')}", "${a.returned?'حضر أثناء الدوام':btn('إفادة غياب',`recordAttendance(null,null,null,'${a.id}')`)+(absenceDate<=saudiDate()?btn('تسجيل حضور المعلم',`openTeacherReturn('${a.id}')`,'primary'):'')+btn('إلغاء الغياب',`removeAbsence('${a.id}')`,'danger')}");
+ replace("stat('الغائبون',abs.length)", "stat('لهم غياب مسجّل',abs.filter(a=>absencePeriods(a).length).length)");
+ replace("data.absences.filter(a=>a.t===t.id).map(a=>a.date)", "data.absences.filter(a=>a.t===t.id&&absencePeriods(a).length).map(a=>a.date)");
  replace("<div class=\"small\">${btn('إدارة المراحل والفصول والمواد','openCatalogFromSlot()')}</div>", "<div class=\"small actions\">${btn('إدارة المراحل والفصول والمواد','openCatalogFromSlot()')}${isClass(s.value)&&!s.note?btn('رصد تأخر أو عدم دخول',`recordAttendance('${t.id}',${i})`):''}</div>");
  replace("function fairTable(){const s=", "function fairTable(){const withdrawals=withdrawalCounts(absenceDate),s=");
  replace("rows.map(({t,n})=>`<tr><td>${esc(t.name)}</td><td>${n.day}</td>", "rows.map(({t,n})=>`<tr><td>${esc(t.name)}${withdrawals.has(t.id)?'<br><small class=\"badge bad\">حادثة انسحاب · '+withdrawals.get(t.id)+'</small>':''}</td><td>${n.day}</td>");
@@ -721,7 +782,8 @@ export function enhanceCoverOperations(html){
  replace(" if(!g.rows.length)issues.push('أضف إسنادًا واحدًا على الأقل.');"," if(!g.rows.length)issues.push('أضف إسنادًا واحدًا على الأقل.');\n const missing=[...cl].filter(code=>!tot.c.has(code));if(missing.length)issues.push('أضف إسنادًا للفصول غير المكتملة: '+missing.join('، '));");
  replace("${btn('+ تسجيل غياب','addAbsence()','primary')}", "${btn('+ تسجيل غياب','addAbsence()','primary')}${btn('غياب طارئ','lateAbsence()')}");
  replace("${btn('تأكيد تنفيذ الجميع','markAllCovers()')}</div>", "${btn('تأكيد تنفيذ الجميع','markAllCovers()')}${btn('تقرير إقفال الشهر','openCloseout()')}</div>${firstOpenPeriod(absenceDate)?\x60<p class=\"small muted\">التوزيع الآلي لهذا التاريخ يبدأ من الحصة ${firstOpenPeriod(absenceDate)+1}. الإسنادات السابقة تبقى كما هي.</p>\x60:\x27\x27}");
- replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${attendanceJournal(absenceDate)}${fairTable()}`;');
+ replace('</section>${fairTable()}`;', '</section>${pendingCoverage(tasks,absenceDate)}${teacherReturnJournal(absenceDate)}${attendanceJournal(absenceDate)}${fairTable()}`;');
+ replace("x.cover?.completed?'منفذ':x.cover?'مسند':'متبقٍ'])}", "x.cover?.completed?'منفذ':x.cover?'مسند':'متبقٍ']).concat(teacherReturnRows().flatMap(a=>Array.isArray(a.returned.canceled)?a.returned.canceled.filter(c=>c.why==='return').map(c=>[String(c.p+1)+' · '+periodTime(c.p),c.classCode||'—',getT(a.t)?.name||'—',c.subName||'—','أُلغي لحضور المعلم']):[]))}");
  replace('function pdfCover(){\n const rows=coverReportRows(),chunks=[];', 'function pdfCover(report){\n const rows=report?.rows||coverReportRows(),chunks=[];');
  replace("for(let i=0;i<Math.max(1,rows.length);i+=13)chunks.push(rows.slice(i,i+13));const imgs=[];","for(const part of report?.groups||[{rows,subtitle:report?.subtitle}])for(let i=0;i<Math.max(1,part.rows.length);i+=13)chunks.push({rows:part.rows.slice(i,i+13),subtitle:part.subtitle});const imgs=[];");
  replace("const imgs=[];\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;", "const large=report?.paper==='a3',letter=report?.paper==='letter',pageW=letter?595.28:large?1190.55:842,pageH=letter?841.89:large?841.89:595,imgs=[];let pxW=1600,pxH=1130;if(large||letter){const canvas=letter?paintAttendanceLetter(report.letter,report.schoolMark):renderWeeklyA3(report);pxW=canvas.width;pxH=canvas.height;imgs.push(Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0)));chunks.length=0;}\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;");

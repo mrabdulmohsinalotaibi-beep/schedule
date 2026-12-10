@@ -1,6 +1,6 @@
 export const deputyHTML=(logged,transport)=>{
  const body=logged?`<header><h1>متابعة الجدول والانتظار</h1><button id="logout" class="quiet">خروج</button></header><p id="connection" role="status">بانتظار فتح المشاركة على جهاز المالك</p>
- <label for="date">اليوم الدراسي</label><input id="date" type="date"><p>الجدول الأساسي للعرض فقط. لا تظهر بيانات التواصل أو الإفادات.</p><div id="data"></div>`:`<h1>دخول فريق المدرسة</h1><p>استخدم اسم المستخدم وكلمة المرور التي أنشأها لك المالك.</p><form id="login">
+ <label for="date">اليوم الدراسي</label><select id="date"></select><p>الجدول الأساسي للعرض فقط. لا تظهر بيانات التواصل أو الإفادات.</p><div id="data"></div>`:`<h1>دخول فريق المدرسة</h1><p>استخدم اسم المستخدم وكلمة المرور التي أنشأها لك المالك.</p><form id="login">
  <label for="username">اسم المستخدم</label><input id="username" autocomplete="username" dir="ltr" required minlength="3" maxlength="40">
  <label for="password">كلمة المرور</label><input id="password" type="password" autocomplete="current-password" dir="ltr" required maxlength="128"><button>دخول</button></form><p id="status" role="status"></p>`;
  const js=logged?transport+'\n('+deputyApp.toString()+')();':'('+deputyLogin.toString()+')();';
@@ -22,7 +22,11 @@ function deputyLogin(){
 function deputyApp(){
  const $=id=>document.getElementById(id), root=$('data');
  const now=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
- $('date').value=now;
+ const hijri=new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura',{timeZone:'Asia/Riyadh',weekday:'long',year:'numeric',month:'long',day:'numeric'});
+ for(let offset=0;offset>=-7;offset--){
+  const d=new Date(now+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+offset);
+  if(d.getUTCDay()<=4)$('date').add(new Option((offset===0?'اليوم · ':'')+hijri.format(d),d.toISOString().slice(0,10)));
+ }
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const date=()=>$('date').value;
  let owner='', reqId='', busy=false, timer=null;

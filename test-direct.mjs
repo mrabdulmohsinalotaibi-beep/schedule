@@ -24,7 +24,7 @@ const src=readFileSync('worker.js','utf8').replace(/^import .*schedule-hijri\.js
 const kp=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const jwk={...await crypto.subtle.exportKey('jwk',kp.publicKey),kid:'fixture-key'};
 const native=globalThis.fetch;globalThis.fetch=(input,init)=>String(input).endsWith('/cdn-cgi/access/certs')?Promise.resolve(Response.json({keys:[jwk]})):native(input,init);
-const mod=await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'));
+const mod=await import('data:text/javascript;base64,'+Buffer.from(src.replace(/(from\s*['"])\.\/(deputy-[^'"]+)(?=['"])/g,(_,prefix,file)=>prefix+new URL('./'+file,import.meta.url).href)).toString('base64'));
 const db=new DatabaseSync(':memory:');
 const storage={sql:{exec:(q,...p)=>{const rows=db.prepare(q).all(...p);return {toArray:()=>rows,one:()=>rows[0]};}},transactionSync:f=>{db.exec('BEGIN');try{const a=f();db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}}};
 const main=new mod.ScheduleStore({storage},{});

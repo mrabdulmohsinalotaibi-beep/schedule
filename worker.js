@@ -1,3 +1,7 @@
+import {deputyCookie,deputyToken,deputyPost,teamRead,deputyStoreCall,handleDeputyStore} from './deputy-auth.js';
+import {deputyHTML} from './deputy-ui.js';
+import {installDeputyOwner} from './deputy-owner.js';
+import {createDeputyCoverPolicy} from './deputy-cover-policy.js';
 import {enhanceHijriDates} from './schedule-hijri.js';
 import {enhanceSchedulePortfolio,validateSchedulePortfolio} from './schedule-portfolio.js';
 import {enhanceCoverOperations} from './cover-operations.js';
@@ -5,7 +9,11 @@ import {ownAuthDO,ownLoginEnabled,ownLoginRoute,connectOwnLogin,ownScope,linkedO
 import UI from './ui.js';
 import LEGACY_UI from './ui-legacy.js';
 import { DurableObject } from 'cloudflare:workers';
-const opsUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(UI),true)), opsLegacyUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false));
+const transportStart=UI.indexOf('function createSchedulePeerSync('),transportEnd=UI.indexOf('// Only combine independent edits',transportStart);
+if(transportStart<0||transportEnd<0)throw Error('Missing team transport');
+const deputyTransport=UI.slice(transportStart,transportEnd).replace('return {start,stop,send,peers};','return {start,stop,send,peers,id};').replace("let next=1600;","let next=endpoint.includes('/login/team')?3000:1600;");
+const teamUI=installDeputyOwner(UI.replace('return {start,stop,send,peers};','return {start,stop,send,peers,id};').replace("let next=1600;","let next=endpoint.includes('/login/team')?3000:1600;").replace('function settings(){let s=data.settings;return `','function settings(){let s=data.settings;return `<section class="panel"><h2>فريق المدرسة</h2><p>متابعة الجدول وتوزيع الانتظار بحساب منفصل.</p>${btn("صلاحيات فريق المدرسة","openDeputyAccounts()","primary")}</section>'),createDeputyCoverPolicy);
+const opsUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(teamUI),true)), opsLegacyUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false));
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json=(v,status=200)=>Response.json(v,{status,headers});
@@ -93,6 +101,7 @@ export class ScheduleStore extends DurableObject{
  migration(){return this.sql.exec('SELECT revision,receipt FROM local_schedule_migration WHERE id=1').toArray()[0]||null;}
  async fetch(req){
   const url=new URL(req.url);
+  if(url.hostname==='team.internal')return handleDeputyStore(this,req,this.authEnv,schedulePeerSignal);
   if(url.hostname==='own-login.internal'&&url.pathname.startsWith('/__scheduleauth/'))return ownAuthDO(this.storage,req,this.authEnv);
   if(url.pathname==='/api/peer-signal')return schedulePeerSignal((this.scheduleSignalRoom??=new Map()),req);
   if(url.pathname!=='/api/local-migration')return this.legacy(req);
@@ -129,7 +138,52 @@ const prefix='/login/workspace';
 const internalUiPath=path=>path==='/'?prefix:prefix+path;
 function ownUi(html){return html.replaceAll('/cdn-cgi/access/logout?returnTo=https%3A%2F%2Fschedule.athat.app%2Flogin','/login/signout').replace(/\/(api\/(?:schedule|backups|local-migration|peer-signal)|local|brand-icon\.png|manifest\.webmanifest|favicon\.ico)(?=[?'"\\])/g,(_,p)=>internalUiPath('/'+p));}
 
-export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});if(url.pathname==='/login'&&!ownLoginEnabled(env)){if(req.method!=='GET'&&req.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});return new Response(req.method==='HEAD'?null:LOGIN_PAGE,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});}const own=await ownLoginRoute(req,env,url,LOGIN_PAGE,OWN_LOGIN_SCRIPT);if(own)return own;
+const teamPath='/login/team';
+const teamHeaders={...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",'X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'same-origin'};
+async function teamRoute(req,env,url){
+ const path=url.pathname;
+ if(path!==teamPath&&!path.startsWith(teamPath+'/'))return null;
+ if(url.protocol!=='https:'&&url.hostname!=='127.0.0.1')return new Response('HTTPS required',{status:403,headers});
+ const scope=await linkedOwnerScope(env);
+ if(!scope)return new Response('الدخول غير متاح حتى يربط المالك حسابه.',{status:503,headers:teamHeaders});
+ const token=deputyToken(req);
+ const process=(op,x)=>deputyStoreCall(env,scope,op,x);
+ if(path===teamPath&&['GET','HEAD'].includes(req.method)){
+  const logged=Boolean(token&&(await process('who',{token})).ok);
+  return new Response(req.method==='HEAD'?null:deputyHTML(logged,deputyTransport),{headers:teamHeaders});
+ }
+ if(!deputyPost(req))return json({error:'origin'},403);
+ const op=path.slice(teamPath.length+1);
+ let x;try{x=await teamRead(req,40000)}catch{return json({error:'invalid'},400)}
+ if(!x||typeof x!=='object'||Array.isArray(x))return json({error:'invalid'},400);
+ if(op.startsWith('admin/')){
+  const owner=await ownScope(req,env)||await authenticated(req,env);
+  if(owner!==scope)return json({error:'unauthorized'},403);
+  const a=op.slice(6);
+  if(a==='signal')return process('owner-signal',{actor:url.searchParams.get('account'),message:x});
+  if(a==='check')return process('owner-check',x);
+  if(['list','save','revoke'].includes(a))return process(a,x);
+  return json({error:'not found'},404);
+ }
+ if(op==='signin'){
+  const ip=req.headers.get('CF-Connecting-IP')||'unknown';
+  const b=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('team-rate|'+scope+'|'+ip)));
+  const note=Array.from(b,v=>v.toString(16).padStart(2,'0')).join('');
+  const r=await process('login',{username:x.username,password:x.password,client:note});
+  if(!r.ok)return r;
+  const content=await r.json();
+  return Response.json({ok:true},{headers:{...headers,'Set-Cookie':deputyCookie(content.token)}});
+ }
+ if(!token)return json({error:'unauthorized'},403);
+ if(op==='signal')return process('deputy-signal',{token,message:x});
+ if(op==='logout'){
+  await process('logout',{token});
+  return Response.json({ok:true},{headers:{...headers,'Set-Cookie':deputyCookie('',0)}});
+ }
+ return json({error:'not found'},404);
+}
+
+export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});if(url.pathname==='/login/team'||url.pathname.startsWith('/login/team/'))return teamRoute(req,env,url);if(url.pathname==='/login'&&!ownLoginEnabled(env)){if(req.method!=='GET'&&req.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});return new Response(req.method==='HEAD'?null:LOGIN_PAGE,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});}const own=await ownLoginRoute(req,env,url,LOGIN_PAGE,OWN_LOGIN_SCRIPT);if(own)return own;
  if(url.pathname==='/connect-login'&&req.method==='GET'){
    if(!ownLoginEnabled(env))return new Response('Unavailable',{status:503,headers});
    const existing=await authenticated(req,env);if(!existing)return new Response('Access denied',{status:403,headers});

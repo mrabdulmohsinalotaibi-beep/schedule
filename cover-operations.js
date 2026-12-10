@@ -288,6 +288,8 @@ function clientOperations(){
  }
 
  const stageColors=['#dcefdc','#dceaf8','#fae8bc','#f2e2fa','#fbe4df','#d7efec','#f2ebda','#ede2ef'];
+ const gradeColors=['#d9f0de','#d7f2f2','#eaf1c7','#feebc8','#ebefe1','#fde2df','#d9eafa','#eadff8','#ffdda8','#ccecd8','#f7dcec','#dce0fa'];
+ const schoolGrades=['الأول','الثاني','الثالث','الرابع','الخامس','السادس'];
  const noStage='مرحلة غير محددة';
  function stageKey(label){
   const n=String(label||'').trim().normalize('NFKC').replace(/[\u064b-\u065f\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/^(?:المرحلة\s+)?ال/,'').replace(/ية$/,'ي');
@@ -300,8 +302,65 @@ function clientOperations(){
    const key=stageKey(label);if(key&&!tones.has(key))tones.set(key,{key,label:label.trim(),tone:3+(tones.size-3)%5});
   }
   const unknown={key:'',label:noStage,tone:-1};
-  const byClass=new Map(cat.classes.map(c=>[c.code,tones.get(stageKey(c.stage))||unknown]));
+  const byClass=new Map(cat.classes.map(c=>{
+   const stage=tones.get(stageKey(c.stage))||unknown,num=gradeNumber(c.grade);
+   const off=stage.key==='ابتدائي'?0:stage.key==='متوسط'?6:stage.key==='ثانوي'?9:-1;
+   const tone=off>=0&&num>0&&num<=(off===0?6:3)?off+num-1:-1;
+   const gradeLabel=tone>=0?schoolGrades[num-1]+' '+stage.key:'';
+   return [c.code,{...stage,gradeTone:tone,gradeLabel}];
+  }));
   return {tones,unknown,byClass};
+ }
+ function gradeNumber(label){
+  const word=norm(label).replace(/[\u064b-\u065f\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/^الصف\s*/,'').split(/[\s/-]+/)[0].replace(/^ال/,'');
+  return ({اول:1,اولى:1,ثاني:2,ثانية:2,ثالث:3,ثالثة:3,رابع:4,رابعة:4,خامس:5,خامسة:5,سادس:6,سادسة:6})[word]||(/^[1-6]$/.test(word)?Number(word):0);
+ }
+ function shownStages(){
+  const raw=data.settings?.displayStages;
+  return Array.isArray(raw)&&raw.length?new Set(raw.filter(x=>typeof x==='string')):null;
+ }
+ function stageDisplaySettings(){
+  const active=shownStages(),{tones,unknown,byClass}=stageCatalog();
+  const choices=[...tones.values()];if([...byClass.values()].some(s=>!s.key)||active?.has(''))choices.push(unknown);
+  return '<section class="panel"><h2>المراحل المعروضة</h2><p class="small muted">تظهر المراحل المختارة فقط في الجداول وطباعتها. الإخفاء لا يغيّر الإسنادات أو الغياب والانتظار.</p><fieldset id="stageVisibilityOptions" class="stage-visibility-options"><legend>حدد مرحلة أو أكثر</legend>'+choices.map(s=>'<label><input class="check" type="checkbox" value="'+esc(s.key)+'" '+(!active||active.has(s.key)?'checked':'')+'> '+esc(s.label)+'</label>').join('')+'</fieldset><div class="actions">'+btn('حفظ مراحل العرض','saveStageVisibility(false)','primary')+btn('عرض كل المراحل','saveStageVisibility(true)')+'</div></section>';
+ }
+ function saveStageVisibility(all){
+  const selected=all?null:[...document.querySelectorAll('#stageVisibilityOptions input:checked')].map(c=>c.value);
+  if(selected&&!selected.length)return toast('اختر مرحلة واحدة على الأقل، أو اضغط عرض كل المراحل.');
+  if(conflict||(typeof writableHere==='function'&&!writableHere()))return toast('تعذر حفظ اختيار المراحل الآن.');
+  if(JSON.stringify(selected)===JSON.stringify(data.settings?.displayStages??null))return toast('اختيار المراحل محفوظ.');
+  commit('تغيير مراحل العرض',()=>{data.settings={...data.settings};if(selected)data.settings.displayStages=selected;else delete data.settings.displayStages;});
+  toast('تم حفظ مراحل العرض.');
+ }
+ function scopedClasses(){
+  const active=shownStages(),classes=catalog().classes;
+  return active?classes.filter(c=>active.has(stageKey(c.stage))):classes;
+ }
+ function teacherStageView(t,catalogue=stageCatalog(),active=shownStages()){
+  const {byClass,unknown}=catalogue;
+  const stages=t.slots.map(s=>s&&isClass(s.value)?(byClass.get(s.value)||unknown):null);
+  const visible=stages.map(s=>!s||!active||active.has(s.key));
+  const lessons=stages.filter((s,i)=>s&&visible[i]).length;
+  return {stages,visible,lessons,hide:!!active&&!lessons};
+ }
+ function scopedTeachers(){
+  const c=stageCatalog(),active=shownStages();
+  return active?data.teachers.filter(t=>!teacherStageView(t,c,active).hide):data.teachers;
+ }
+ function classGradeTone(code){
+  const tone=stageCatalog().byClass.get(code)?.gradeTone;
+  return Number.isInteger(tone)&&tone>=0?'data-grade-tone="'+tone+'"':'';
+ }
+ function markedScheduleCell(t,i,cs,show,stage){
+  return cell(t,i,cs,show,stage?.gradeTone??-1,stage?.gradeLabel||stage?.label||'');
+ }
+ function hiddenScheduleSlot(){
+  return '<span class="master-other-stage" aria-label="حصة في مرحلة مخفية">—</span>';
+ }
+ function stageDisplayBadge(){
+  const selected=shownStages();if(!selected)return '';
+  const {tones}=stageCatalog(),labels=[...selected].map(key=>tones.get(key)?.label||noStage);
+  return '<div class="master-stage-legend"><small>المراحل المعروضة: '+esc(labels.join('، '))+'</small>'+btn('تغيير المراحل',"go('settings')")+'</div>';
  }
  const stageModeKey=()=>masterSubjectKey().replace(':master-subjects:',':master-stage:');
  const activeStageMode=new Map();
@@ -319,29 +378,31 @@ function clientOperations(){
   if(prev)$('#teacherDisplaySort')?.focus();
  }
  function masterStageRows(teachers){
-  const {tones,unknown,byClass}=stageCatalog(),grouped=masterStageOn(),seen=new Set(),buckets=new Map();
+  const catalogue=stageCatalog(),{tones,unknown}=catalogue,grouped=masterStageOn(),seen=new Map(),buckets=new Map(),scope=shownStages();
   const rows=[];
   for(const t of teachers){
-   const stages=t.slots.map(s=>s&&isClass(s.value)?(byClass.get(s.value)||unknown):null);
-   const keys=new Set(stages.filter(Boolean).map(v=>v.key));
-   for(const k of keys)seen.add(k);
-   if(!grouped){rows.push({t,stages,stage:null,first:true,load:counts(t).lessons});continue;}
+   const {stages,visible,lessons,hide}=teacherStageView(t,catalogue,scope);
+   if(hide)continue;
+   const visibleStages=stages.filter((v,i)=>v&&visible[i]);
+   const keys=new Set(visibleStages.map(v=>v.key));
+   for(const s of visibleStages)seen.set(s.gradeLabel||s.label,s);
+   if(!grouped){rows.push({t,stages,visible,stage:null,first:true,load:lessons});continue;}
    const active=[...tones.keys(),''].filter(k=>keys.has(k)||(!keys.size&&!k));
    for(const [i,k] of active.entries()){
-    const entry={t,stages,stage:tones.get(k)||unknown,first:i===0,load:stages.filter(s=>s?.key===k).length};
+    const entry={t,stages,visible,stage:tones.get(k)||unknown,first:i===0,load:visibleStages.filter(s=>s.key===k).length};
     if(!buckets.has(k))buckets.set(k,[]);
     buckets.get(k).push(entry);
    }
   }
   if(grouped)for(const k of [...tones.keys(),''])for(const r of buckets.get(k)||[])rows.push(r);
-  return {rows,legend:[...tones.values(),unknown].filter(s=>seen.has(s.key)),grouped};
+  return {rows,legend:[...seen.values()].sort((a,b)=>(a.tone<0?99:a.tone)-(b.tone<0?99:b.tone)||a.gradeTone-b.gradeTone),grouped,teacherCount:new Set(rows.map(r=>r.t.id)).size};
  }
  function stageSlotVisible(row,i){
-  return !row.stage||(row.stages[i]?row.stages[i].key===row.stage.key:row.first);
+  return row.visible[i]&&(!row.stage||(row.stages[i]?row.stages[i].key===row.stage.key:row.first));
  }
  function stageLegend(view){
   if(!view.legend.length&&!view.grouped)return '';
-  return '<div class="master-stage-legend" aria-label="ألوان المراحل">'+view.legend.map(s=>'<span'+(s.tone<0?'':' data-stage-tone="'+s.tone+'"')+'>'+esc(s.label)+'</span>').join('')+(view.grouped?'<small>تظهر حصص كل مرحلة في صفها، والنصاب محسوب للمرحلة فقط.</small>':'')+'</div>';
+  return '<div class="master-stage-legend" aria-label="ألوان الصفوف الدراسية">'+view.legend.map(s=>'<span'+(s.gradeTone<0?'':' data-grade-tone="'+s.gradeTone+'"')+'>'+esc(s.gradeLabel||s.label)+'</span>').join('')+(view.grouped?'<small>تظهر حصص كل مرحلة في صفها، والنصاب محسوب للمرحلة فقط.</small>':'')+'</div>';
  }
  function masterStageBody(view,days,cs,showSubjects){
   let prev=null;
@@ -351,7 +412,7 @@ function clientOperations(){
    const t=row.t;
    return group+'<tr data-master-teacher><td class="teacher '+(t.nameNote?'nameflag':'')+'"><a href="#" data-teacher-id="'+esc(t.id)+'" onclick="event.preventDefault();teacherFilter=this.dataset.teacherId;go(\'teacher\')">'+esc(t.name)+'</a></td>'+
     days.map(d=>Array.from({length:7},(_,p)=>{
-     const i=d*7+p,slot=stageSlotVisible(row,i)?cell(t,i,cs,showSubjects,row.stages[i]?.tone??-1,row.stages[i]?.label||''):'<span class="master-other-stage" aria-label="الحصة في صف مرحلة آخر">—</span>';
+     const i=d*7+p,slot=stageSlotVisible(row,i)?markedScheduleCell(t,i,cs,showSubjects,row.stages[i]):hiddenScheduleSlot();
      return '<td'+(p===6?' class="sep"':'')+'>'+slot+'</td>';
     }).join('')).join('')+'<td>'+row.load+'</td></tr>';
   }).join('');
@@ -481,11 +542,12 @@ function clientOperations(){
    return {title:'الجدول العام للمعلمين',name:'الجدول-العام.pdf',note:footer,headers:['المعلم',...printableColumns,'النصاب'],widths:[260,...Array(7).fill(150),150],groups:wanted.map(d=>({subtitle:days[d]||'',rows:rows.map(row=>[row.t.name+(row.stage?' · '+row.stage.label:''),...Array.from({length:7},(_,p)=>{const i=d*7+p;return stageSlotVisible(row,i)?subjects(row.t.slots[i],showSubjects):'—'}),row.load])}))};
   }
   if(kind==='teacher'){
-   const t=getT(teacherFilter)||data.teachers[0];if(!t)throw Error('لا يوجد معلم للطباعة');
-   return {title:'جدول المعلم · '+t.name,subtitle:teacherSubjectLabel(t),name:'جدول-المعلم.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows:days.map((d,i)=>[d,...t.slots.slice(i*7,i*7+7).map(s=>subjects(s))])};
+   const ts=scopedTeachers(),t=ts.find(x=>x.id===teacherFilter)||ts[0];if(!t)throw Error('لا يوجد معلم للطباعة');
+   const scope=teacherStageView(t);
+   return {title:'جدول المعلم · '+t.name,subtitle:teacherSubjectLabel(t),name:'جدول-المعلم.pdf',note:footer,headers:['اليوم',...printableColumns],widths:[200,180,180,180,180,180,180,180],rows:days.map((d,i)=>[d,...Array.from({length:7},(_,p)=>{const j=i*7+p;return scope.visible[j]?subjects(t.slots[j]):'—'})])};
   }
   if(kind==='classes'){
-   const cl=catalog().classes.find(c=>c.code===classFilter);if(!cl)throw Error('اختر فصلًا للطباعة');
+   const cl=scopedClasses().find(c=>c.code===classFilter);if(!cl)throw Error('اختر فصلًا للطباعة');
    const rows=days.map((day,d)=>[day,...Array.from({length:7},(_,p)=>{
     const i=d*7+p;
     return data.teachers.filter(t=>t.slots[i].value===cl.code).map(t=>t.name+(t.slots[i].note?' *':'')+(t.slots[i].subject?' · '+t.slots[i].subject:'')).join(' / ')||'—';
@@ -511,12 +573,12 @@ function clientOperations(){
   const teachers=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
   const showSubjects=masterShowsSubjects();
   const label=typeof activeScheduleLabel==='function'?String(activeScheduleLabel()||''):'';
-  const {rows}=masterStageRows(teachers);
+  const {rows,teacherCount}=masterStageRows(teachers);
   if(rows.length>weeklyA3MaxTeachers)throw Error('للطباعة المقروءة على ورقة A3 واحدة، صفِّ النتائج إلى ٥٠ صفًا أو أقل، أو اختر A4.');
-  const summary=[teachers.length+' معلّمًا','الأسبوع الدراسي كاملًا',label,query.trim()?'بحث: '+query.trim():'',reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
+  const summary=[teacherCount+' معلّمًا','الأسبوع الدراسي كاملًا',label,query.trim()?'بحث: '+query.trim():'',reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
   return {paper:'a3',title:'الجدول العام للمعلمين',school:data.school,name:'الجدول-الأسبوعي-A3.pdf',summary,days:[...data.days],periods:data.periods,
    rows:rows.map(row=>({name:row.t.name+(row.stage?' · '+row.stage.label:''),nameReview:!!row.t.nameNote,load:row.load,tone:row.stage?.tone,
-    slots:Array.from({length:data.days.length*data.periods},(_,i)=>{const slot=stageSlotVisible(row,i)?row.t.slots[i]:null;return {value:slot?.value||'—',subject:showSubjects&&slot?.value?slot.subject||'':'',review:!!slot?.note||slot?.value==='؟',tone:slot?row.stages[i]?.tone:undefined};})}))};
+    slots:Array.from({length:data.days.length*data.periods},(_,i)=>{const slot=stageSlotVisible(row,i)?row.t.slots[i]:null;return {value:slot?.value||'—',subject:showSubjects&&slot?.value?slot.subject||'':'',review:!!slot?.note||slot?.value==='؟',tone:slot?row.stages[i]?.gradeTone:undefined};})}))};
  }
  function renderWeeklyA3(spec){
   const canvas=document.createElement('canvas'),W=1190.55,H=841.89,scale=3;
@@ -554,7 +616,7 @@ function clientOperations(){
    for(const [j,slot] of t.slots.entries()){
     const x=nameLeft-(j+1)*slotWidth,c=x+slotWidth/2;
     if(slot.review)box(x,y,slotWidth,rowH,'#fdf2d9');
-    else if(stageColors[slot.tone])box(x,y,slotWidth,rowH,stageColors[slot.tone]);
+    else if(gradeColors[slot.tone])box(x,y,slotWidth,rowH,gradeColors[slot.tone]);
     const value=slot.value+(slot.review?' *':'');
     // Keep identifiers on their own line, with a separate smaller subject line.
     // Canvas width-fitting preserves the exact stored strings without clipping.
@@ -657,7 +719,7 @@ function clientOperations(){
 
  function assignmentGaps(day){
   if(!Number.isInteger(day)||day<0||day>=data.days.length)return {configured:false,periods:[],missing:0,uncertain:0};
-  const rooms=catalog().classes, map=new Map(rooms.map(c=>[c.code,c])), periods=[];
+  const rooms=page==='master'?scopedClasses():catalog().classes, map=new Map(rooms.map(c=>[c.code,c])), periods=[];
   let missing=0,uncertain=0;
   for(let period=0;period<data.periods;period++){
    const state=new Map(),slotIndex=day*data.periods+period;
@@ -816,6 +878,7 @@ export function enhanceCoverOperations(html){
  const aLetterCss='@font-face{font-family:"ATHAT Letter Arabic";font-style:normal;font-weight:400;src:local("Sakkal Majalla"),local("Sakkal Majalla Regular"),url('+attendanceLetterAssets.regular+') format("woff2")}@font-face{font-family:"ATHAT Letter Arabic";font-style:normal;font-weight:700;src:local("Sakkal Majalla Bold"),local("SakkalMajalla-Bold"),url('+attendanceLetterAssets.bold+') format("woff2")}'+
  '.attendance-letter-head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(48px,.65fr) minmax(0,1.2fr);gap:4px;align-items:center;margin:0 0 12px;padding:8px 0 12px;border-bottom:1px solid var(--line);font-family:"ATHAT Letter Arabic","Noto Naskh Arabic",Arial;color:var(--ink);font-size:clamp(12px,2.65vw,15px);line-height:1.45}.attendance-letter-head img{display:block;width:min(74px,95%);height:auto;justify-self:center}.attendance-letter-school span,.attendance-letter-school strong,.attendance-letter-title strong,.attendance-letter-title small{display:block;overflow-wrap:anywhere}.attendance-letter-title{text-align:center}.attendance-letter-title small{color:var(--muted);margin-top:4px}';
  replace('</style></head>',aLetterCss+'</style></head>');
+ replace('function settings(){let s=data.settings;return `','function settings(){let s=data.settings;return stageDisplaySettings()+`');
  replace('<input id="sSchool" value="${esc(data.school)}"></div>','<input id="sSchool" value="${esc(data.school)}"></div><div class="field"><label for="sEducationRegion">منطقة إدارة التعليم</label><input id="sEducationRegion" maxlength="80" placeholder="مثال: مكة المكرمة" value="${esc(educationLetterRegion())}"><small class="muted">تظهر في ترويسة خطابات الإفادة.</small></div>');
  replace("breakMinutes=Number($('#sMinutes').value);if(!school","breakMinutes=Number($('#sMinutes').value),educationRegion=$('#sEducationRegion').value.trim().replace(/^(?:الإدارة العامة للتعليم\s+)?بمنطقة\s+/,'').slice(0,80);if(!school");
  replace('data.settings={start,duration,breakAfter,breakMinutes}','data.settings={...data.settings,start,duration,breakAfter,breakMinutes,educationRegion}');
@@ -828,15 +891,26 @@ export function enhanceCoverOperations(html){
  replace('${searchBox()}${daySelect()}', '${searchBox()}${teacherSortToolbar(true)}${daySelect()}${masterSubjectToggle()}');
  replace('function cell(t,i,clashSet=new Set()){','function cell(t,i,clashSet=new Set(),showSubject=true,stageTone=-1,stageLabel=""){');
  replace('${s.subject?`<small style=', '${showSubject&&s.subject?`<small style=');
- replace('title="${esc(t.name+\' · \'+slotTitle(i)+\' · \'+(s.note||s.value||\'فارغ\'))}"','${stageTone>=0?\'data-stage-tone="\'+stageTone+\'" \':\'\'}title="${esc(t.name+\' · \'+slotTitle(i)+\' · \'+(s.note||s.value||\'فارغ\')+(stageLabel?\' · \'+stageLabel:\'\'))}"');
+ replace('title="${esc(t.name+\' · \'+slotTitle(i)+\' · \'+(s.note||s.value||\'فارغ\'))}"','${stageTone>=0?\'data-grade-tone="\'+stageTone+\'" \':\'\'}title="${esc(t.name+\' · \'+slotTitle(i)+\' · \'+(s.note||s.value||\'فارغ\')+(stageLabel?\' · \'+stageLabel:\'\'))}"');
  replace('ts=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote)),cs=clashSet();', 'ts=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote)),cs=clashSet(),showSubjects=masterShowsSubjects(),view=masterStageRows(ts);');
  const masterStart=html.indexOf('function master(){'),bodyStart=html.indexOf('<tbody>${ts.map(',masterStart),bodyEnd=html.indexOf('</tbody>',bodyStart);
  if(masterStart<0||bodyStart<0||bodyEnd<0||bodyStart>html.indexOf('\n',masterStart))throw Error('Missing master timetable rows');
  html=html.slice(0,bodyStart)+'<tbody>${masterStageBody(view,days,cs,showSubjects)}'+html.slice(bodyEnd);
+ replace("${!ts.length?'<div class=\"empty\">لا توجد نتائج</div>':''}","${!view.rows.length?'<div class=\"empty\">لا توجد حصص ضمن المراحل المعروضة</div>':''}");
+ replace('${ts.length} معلمًا · اضغط أي خانة لتحريرها.','${view.teacherCount} معلمًا · اضغط أي خانة ظاهرة لتحريرها.');
+ replace("function teacher(){let t=getT(teacherFilter)||data.teachers[0];if(!t)return '<div class=\"panel empty\">أضف معلمًا أولًا.</div>';teacherFilter=t.id;let c=counts(t),cs=clashSet();","function teacher(){const pool=scopedTeachers();let t=pool.find(x=>x.id===teacherFilter)||pool[0];if(!t)return '<div class=\"panel empty\">لا يوجد معلم ضمن المراحل المعروضة.</div>';teacherFilter=t.id;const scope=teacherStageView(t);let c={...counts(t),lessons:scope.lessons},cs=clashSet();");
+ replace('options(data.teachers.map(x=>[x.id,x.name]),t.id)','options(pool.map(x=>[x.id,x.name]),t.id)');
+ replace('${cell(t,j*7+i,cs)}','${scope.visible[j*7+i]?markedScheduleCell(t,j*7+i,cs,true,scope.stages[j*7+i]):hiddenScheduleSlot()}');
+ replace("function classes(){let cls=classList();if(!cls.length)return '<div class=\"panel empty\">لا توجد رموز فصول.</div>';","function classes(){const scoped=scopedClasses();let cls=scoped.map(c=>c.code);if(!cls.length)return '<div class=\"panel empty\">لا توجد فصول ضمن المراحل المعروضة.</div>';");
+ replace('options(catalog().classes.map(c=>[c.code,classTitle(c)]),classFilter)','options(scoped.map(c=>[c.code,classTitle(c)]),classFilter)');
+ replace("ts.length>1?'style=\"background:#f9e5e2\"':''","ts.length>1?'style=\"background:#f9e5e2\"':classGradeTone(classFilter)");
+ replace('const classes=catalog().classes,rows=Array.from({length:7}','const classes=scopedClasses(),allowedCodes=new Set(classes.map(c=>c.code)),rows=Array.from({length:7}');
+ replace('data.teachers.map(t=>t.slots[i].value).filter(isClass)),free=classes.filter','data.teachers.map(t=>t.slots[i].value).filter(c=>allowedCodes.has(c))),free=classes.filter');
+ replace("for(let t of data.teachers.filter(x=>!tid||x.id===tid))rows.push([t.name,t.subject,t.target,...t.slots.map(s=>s.value)])","for(let t of orderedScheduleTeachers().filter(x=>!tid||x.id===tid)){const scoped=page==='master'||page==='teacher',v=scoped?teacherStageView(t):null;if(v?.hide)continue;rows.push([t.name,t.subject,t.target,...t.slots.map((s,i)=>v&&!v.visible[i]?'':s.value)]);}");
+ replace('</style></head>',['#d9f0de','#d7f2f2','#eaf1c7','#feebc8','#ebefe1','#fde2df','#d9eafa','#eadff8','#ffdda8','#ccecd8','#f7dcec','#dce0fa'].map((c,i)=>'[data-grade-tone="'+i+'"]{--grade-tone:'+c+'}').join('')+'.master-stage-legend span[data-grade-tone],td[data-grade-tone],.cell[data-grade-tone]:not(.flag):not(.clash):not(.chosen){background:var(--grade-tone);color:#25382a;border-color:#859784}.stage-visibility-options{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-wrap:wrap;gap:8px 15px;margin:0 0 10px}.stage-visibility-options label{display:inline-flex;align-items:center;gap:4px;min-height:38px}@media print{[data-grade-tone]{print-color-adjust:exact;-webkit-print-color-adjust:exact}}</style></head>');
  replace('</style></head>',['#dcefdc','#dceaf8','#fae8bc','#f2e2fa','#fbe4df','#d7efec','#f2ebda','#ede2ef'].map((c,i)=>'[data-stage-tone="'+i+'"]{--stage-tone:'+c+'}').join('')+'.master-stage-legend{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 9px;color:#25382a}.master-stage-legend span{background:var(--stage-tone,#eef1ec);padding:3px 9px;border:1px solid #91a18e;border-radius:999px}.master-stage-section th{background:var(--stage-tone,#eef1ec)!important;color:#25382a!important;text-align:start;padding:6px 10px}.master .cell[data-stage-tone]:not(.flag):not(.clash):not(.chosen){background:var(--stage-tone);color:#25382a;border-color:#859784}.master [data-master-teacher] a{color:inherit;text-decoration:none}.master-other-stage{color:#829084;display:block;text-align:center;min-width:32px}@media print{[data-stage-tone]{print-color-adjust:exact;-webkit-print-color-adjust:exact}}</style></head>');
  replace("${searchBox()}${btn('+ إضافة معلم'", "${searchBox()}${teacherSortToolbar()}${btn('+ إضافة معلم'");
  replace("'الخانات الفارغة','الإجراءات'],data.teachers.filter(filterT).map", "'الخانات الفارغة','الإجراءات'],orderedScheduleTeachers().filter(filterT).map");
- replace("for(let t of data.teachers.filter(x=>!tid||x.id===tid))", "for(let t of orderedScheduleTeachers().filter(x=>!tid||x.id===tid))");
  const nativeOnly='window.print()';
  const changed=html.split("'"+nativeOnly+"'").length-1;
  if(changed!==5)throw Error('Printing view changed');
@@ -846,7 +920,7 @@ export function enhanceCoverOperations(html){
 
  replace('</style></head>', '.assignment-alert{border-inline-start:4px solid #7B936F}.assignment-alert-warn{background:#fff4eb;border-inline-start-color:#a94322;color:#6b2817}.assignment-alert .toolbar{margin-bottom:0;gap:8px 16px;flex-wrap:wrap}.assignment-alert ul,#assignmentAlertDetails ul{margin:0;padding-inline-start:1.1em;text-align:start;min-width:9em}#assignmentAlertDetails .tablewrap{margin-bottom:12px}@media print{.assignment-alert{display:none!important}}</style></head>');
  replace("</div></section><div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}","</div></section>${assignmentAlert()}<div class=\"stats\">${stat('المعلمون',ts.length,'في الجدول')}");
- replace("${legend()}<div class=\"tablewrap\"><table class=\"master\">","${dayFilter!=='all'?assignmentAlert(Number(dayFilter)):btn('تنبيهات الإسناد','openAssignmentAlert('+dayIndex(saudiDate())+')')}${legend()}${stageLegend(view)}<div class=\"tablewrap\"><table class=\"master\">");
+ replace("${legend()}<div class=\"tablewrap\"><table class=\"master\">","${dayFilter!=='all'?assignmentAlert(Number(dayFilter)):btn('تنبيهات الإسناد','openAssignmentAlert('+dayIndex(saudiDate())+')')}${stageDisplayBadge()}${legend()}${stageLegend(view)}<div class=\"tablewrap\"><table class=\"master\">");
  replace('&&t.slots[i]&&!t.slots[i].value&&!t.slots[i].note&&!covers.some', '&&!withdrawnThisPeriod(t.id,date,p)&&t.slots[i]&&!t.slots[i].value&&!t.slots[i].note&&!covers.some');
  replace("const date=absenceDate,task=coverTasks(date).find(x=>x.tid===tid&&x.p===p);if(!task)return toast('الحصة غير موجودة');", "const date=absenceDate,task=coverTasks(date).find(x=>x.tid===tid&&x.p===p);if(!task)return toast('الحصة غير موجودة');if(!task.cover&&priorWithdrawal(task,date)&&!openPeriodForReplacement(date,p))return toast('انتهى وقت الحصة؛ بقيت واقعة الانسحاب محفوظة دون إسناد بأثر رجعي.');");
  replace("if(date!==absenceDate||!coverCandidates(tid,p,date,data.covers.filter", "if(date!==absenceDate||(!task.cover&&priorWithdrawal(task,date)&&!openPeriodForReplacement(date,p))||!coverCandidates(tid,p,date,data.covers.filter");

@@ -185,7 +185,7 @@ function clientOperations(){
   ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);ctx.direction='rtl';ctx.textAlign='right';
   const ink='#242724',muted='#536051',color='#718569',L=105,R=1135,BW=R-L,rh=attendanceLetterHeader(x);
   const font=(sz,b)=>{ctx.font=(b?'700 ':'400 ')+sz+'px '+aLetterFont;};
-  const text=(v,y,sz=34,cl=ink,xpos=R,w=BW,align='right',bold=false)=>{
+  const text=(v,y,sz=27,cl=ink,xpos=R,w=BW,align='right',bold=false)=>{
    ctx.textAlign=align;ctx.fillStyle=cl;font(sz,bold);ctx.fillText(String(v),xpos,y,w);
   };
   const lines=(v,max,sz,bold=false)=>{
@@ -202,42 +202,47 @@ function clientOperations(){
    }
    if(cur)out.push(cur);return out;
   };
-  const wrap=(v,y,sz=34,leading=45)=>{for(const line of lines(v,BW-10,sz)){text(line,y,sz);y+=leading;}return y;};
+  const wrap=(v,y,sz=27,leading=38)=>{for(const line of lines(v,BW-10,sz)){text(line,y,sz);y+=leading;}return y;};
   const cols=365;
-  let hy=101;
+  let hy=93;
   rh.rows.forEach((str,i)=>{
-   let sz=i===3?32:27;
+   let sz=i===3?25:22;
    if(i<3){
-    while(sz>21&&(font(sz,false),ctx.measureText(str).width>cols))sz--;
-    text(str,hy,sz,ink,R,cols);hy+=43;return;
+    while(sz>19&&(font(sz,false),ctx.measureText(str).width>cols))sz--;
+    text(str,hy,sz,ink,R,cols);hy+=30;return;
    }
    let t=lines(str,cols,sz,true);
    while(t.length>2&&sz>20)t=lines(str,cols,--sz,true);
    if(t.length>2){t=[t[0],t.slice(1).join(' ')];}
-   for(let j=0;j<t.length;j++)text(t[j],hy+35*j,sz,ink,R,cols,'right',true);
+   for(let j=0;j<t.length;j++)text(t[j],hy+29*j,sz,ink,R,cols,'right',true);
   });
   if(schoolMark){
-   const s=Math.min(228/schoolMark.naturalWidth,174/schoolMark.naturalHeight);
+   const s=Math.min(185/schoolMark.naturalWidth,142/schoolMark.naturalHeight);
    const w=schoolMark.naturalWidth*s,h=schoolMark.naturalHeight*s;
-   ctx.drawImage(schoolMark,(W-w)/2,157-h/2,w,h);
+   ctx.drawImage(schoolMark,(W-w)/2,136-h/2,w,h);
   }
   const lx=L+cols/2;
-  text(rh.prefix,104,36,ink,lx,cols,'center',true);
-  const sl=lines(rh.subject,cols,36,true);
-  sl.forEach((v,i)=>text(v,155+i*39,36,ink,lx,cols,'center',true));
-  text(rh.draft,150+sl.length*39+35,25,muted,lx,cols,'center');
-  ctx.fillStyle=color;ctx.fillRect(L,305,BW,3);
-  text('إلى الأستاذ: '+x.name,406,36,ink,R,BW,'right',true);
-  text('السلام عليكم ورحمة الله وبركاته، وبعد:',488);
-  let y=wrap('نأمل الإفادة عن واقعة '+incidentType(x)+' المرصودة بتاريخ '+attendanceDateLabel(x.date)+(x.p==null?'':'، الحصة '+(x.p+1)+(x.classCode?'، الفصل '+x.classCode:''))+(x.delay?'، لمدة '+x.delay+' دقيقة.':'.'),565);
-  if(x.details)y=wrap('ملاحظة التوثيق: '+x.details,y+25,32,40);
-  const response=Math.max(820,y+28);
-  text('إفادة المعلم:',response,34,ink,R,BW,'right',true);
-  ctx.strokeStyle='#a4afa3';ctx.lineWidth=2;
-  for(let j=0;j<4;j++){const ly=response+64+j*64;ctx.beginPath();ctx.moveTo(L,ly);ctx.lineTo(R,ly);ctx.stroke();}
-  const sign=response+332;
-  text('اسم الوكيل وتوقيعه: ........................',sign,30);
-  text('اعتماد مدير المدرسة: ........................',sign+92,30);
+  text(rh.prefix,98,27,ink,lx,cols,'center',true);
+  const sl=lines(rh.subject,cols,28,true);
+  sl.forEach((v,i)=>text(v,136+i*31,28,ink,lx,cols,'center',true));
+  text(rh.draft,136+sl.length*31+6,21,muted,lx,cols,'center');
+  ctx.fillStyle=color;ctx.fillRect(L,244,BW,2);
+  const recipient=lines('إلى الأستاذ: '+x.name,BW,29,true);
+  recipient.forEach((v,i)=>text(v,315+i*39,29,ink,R,BW,'right',true));
+  const greeting=315+recipient.length*39+19;
+  text('السلام عليكم ورحمة الله وبركاته، وبعد:',greeting);
+  let y=wrap('نأمل الإفادة عن واقعة '+incidentType(x)+' المرصودة بتاريخ '+attendanceDateLabel(x.date)+(x.p==null?'':'، الحصة '+(x.p+1)+(x.classCode?'، الفصل '+x.classCode:''))+(x.delay?'، لمدة '+x.delay+' دقيقة.':'.'),greeting+58);
+  if(x.details)y=wrap('ملاحظة التوثيق: '+x.details,y+18,25,35);
+  const response=Math.max(585,y+54);
+  text('إفادة المعلم:',response,28,ink,R,BW,'right',true);
+  ctx.strokeStyle='#a4afa3';ctx.lineWidth=1.4;
+  for(let j=0;j<4;j++){const ly=response+58+j*63;ctx.beginPath();ctx.moveTo(L,ly);ctx.lineTo(R,ly);ctx.stroke();}
+  const sign=response+339, signWidth=(BW-80)/2;
+  text('اسم الوكيل وتوقيعه',sign,25,ink,R,signWidth,'right',true);
+  text('اعتماد مدير المدرسة',sign,25,ink,L+signWidth,signWidth,'right',true);
+  for(const right of [R,L+signWidth]){
+   ctx.beginPath();ctx.moveTo(right-signWidth,sign+62);ctx.lineTo(right,sign+62);ctx.stroke();
+  }
   const productMark=63,footerY=H-29-productMark;
   drawPrintLogo(ctx,R-productMark,footerY,productMark);
   return cv;
@@ -733,7 +738,7 @@ function edit(html,from,to){
 export function enhanceCoverOperations(html){
  const replace=(a,b)=>{html=edit(html,a,b)};
  const aLetterCss='@font-face{font-family:"ATHAT Letter Arabic";font-style:normal;font-weight:400;src:local("Sakkal Majalla"),local("Sakkal Majalla Regular"),url('+attendanceLetterAssets.regular+') format("woff2")}@font-face{font-family:"ATHAT Letter Arabic";font-style:normal;font-weight:700;src:local("Sakkal Majalla Bold"),local("SakkalMajalla-Bold"),url('+attendanceLetterAssets.bold+') format("woff2")}'+
- '.attendance-letter-head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(48px,.65fr) minmax(0,1.2fr);gap:4px;align-items:center;margin:0 0 12px;padding:8px 0 12px;border-bottom:1px solid var(--line);font-family:"ATHAT Letter Arabic","Noto Naskh Arabic",Arial;color:var(--ink);font-size:clamp(12px,2.9vw,17px);line-height:1.38}.attendance-letter-head img{display:block;width:min(88px,95%);height:auto;justify-self:center}.attendance-letter-school span,.attendance-letter-school strong,.attendance-letter-title strong,.attendance-letter-title small{display:block;overflow-wrap:anywhere}.attendance-letter-title{text-align:center}.attendance-letter-title small{color:var(--muted);margin-top:4px}';
+ '.attendance-letter-head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(48px,.65fr) minmax(0,1.2fr);gap:4px;align-items:center;margin:0 0 12px;padding:8px 0 12px;border-bottom:1px solid var(--line);font-family:"ATHAT Letter Arabic","Noto Naskh Arabic",Arial;color:var(--ink);font-size:clamp(12px,2.65vw,15px);line-height:1.45}.attendance-letter-head img{display:block;width:min(74px,95%);height:auto;justify-self:center}.attendance-letter-school span,.attendance-letter-school strong,.attendance-letter-title strong,.attendance-letter-title small{display:block;overflow-wrap:anywhere}.attendance-letter-title{text-align:center}.attendance-letter-title small{color:var(--muted);margin-top:4px}';
  replace('</style></head>',aLetterCss+'</style></head>');
  replace('<input id="sSchool" value="${esc(data.school)}"></div>','<input id="sSchool" value="${esc(data.school)}"></div><div class="field"><label for="sEducationRegion">منطقة إدارة التعليم</label><input id="sEducationRegion" maxlength="80" placeholder="مثال: مكة المكرمة" value="${esc(educationLetterRegion())}"><small class="muted">تظهر في ترويسة خطابات الإفادة.</small></div>');
  replace("breakMinutes=Number($('#sMinutes').value);if(!school","breakMinutes=Number($('#sMinutes').value),educationRegion=$('#sEducationRegion').value.trim().replace(/^(?:الإدارة العامة للتعليم\s+)?بمنطقة\s+/,'').slice(0,80);if(!school");

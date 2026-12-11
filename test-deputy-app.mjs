@@ -47,6 +47,7 @@ const jwk={...await crypto.subtle.exportKey('jwk',kp.publicKey),kid:'team-fixtur
 const native=globalThis.fetch;globalThis.fetch=(input,init)=>String(input).endsWith('/cdn-cgi/access/certs')?Promise.resolve(Response.json({keys:[jwk]})):native(input,init);
 const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),jwtBody=enc({alg:'RS256',kid:jwk.kid})+'.'+enc({iss:'https://curly-bonus-2d13.cloudflareaccess.com',aud:[env.ACCESS_AUD],email:env.OWNER_EMAIL,sub:'fixture-user',exp:Math.floor(Date.now()/1000)+600});
 const jwt=jwtBody+'.'+Buffer.from(await crypto.subtle.sign({name:'RSASSA-PKCS1-v1_5'},kp.privateKey,new TextEncoder().encode(jwtBody))).toString('base64url');
+const RealDate=Date; const frozen='2026-12-10T04:20:00Z', start=RealDate.now(); globalThis.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[Date.now()]));}static now(){return RealDate.parse(frozen)+RealDate.now()-start;}};
 const now=new Date();
 const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
 const pDay=new Date(date+'T12:00:00Z').getUTCDay();assert.ok(pDay<=4,'Use a school day for integration');
@@ -71,6 +72,7 @@ await new Promise(ok=>server.listen(0,'127.0.0.1',ok));const origin='http://127.
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,args:['--no-sandbox','--disable-dev-shm-usage','--disable-features=WebRtcHideLocalIpsWithMdns','--allow-loopback-in-peer-connection']});
 const [owner,gate,dep]=await Promise.all([browser.newContext({viewport:{width:390,height:850},extraHTTPHeaders:{'x-test-owner':'yes'}}),browser.newContext({extraHTTPHeaders:{'x-test-owner':'yes'}}),browser.newContext({viewport:{width:390,height:850}})]);
 const [a,b,c]=await Promise.all([owner.newPage(),gate.newPage(),dep.newPage()]);
+for (const context of [owner,gate,dep]) await context.addInitScript(iso=>{const D=Date;globalThis.Date=class extends D{constructor(...a){super(...(a.length?a:[iso]));}static now(){return D.parse(iso);}};},frozen);
 const errors=[];for(const p of [a,b,c])p.on('pageerror',e=>errors.push(e.message));
 const password='٤٧٢٦٩٣',post=(e,op,data={})=>e.evaluate(async([op,data])=>{const r=await fetch(op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});return [r.status,await r.json()];},[op,data]);
 try{

@@ -11,6 +11,11 @@ const psw=async (password,salt,secret)=>{
  const key=await crypto.subtle.importKey('raw',pre,'PBKDF2',false,['deriveBits']);
  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256));
 };
+// Normalize only numeric PINs; leave all existing passwords byte-for-byte unchanged.
+const cleanPin=x=>typeof x==='string'&&/^[0-9\u0660-\u0669\u06f0-\u06f9]{6}$/.test(x)
+ ?x.replace(/[\u0660-\u0669\u06f0-\u06f9]/g,d=>String(d.charCodeAt(0)&15)):'';
+const obviousPin=x=>/^(\d)\1{5}$/.test(x)||'0123456789012345'.includes(x)||
+ '9876543210987654'.includes(x)||['121212','123123','112233','654654','101010'].includes(x);
 const cleanUser=x=>typeof x==='string'?x.trim().toLowerCase():'';
 const response=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers}});
 const deny=()=>response({error:'unauthorized'},403);
@@ -56,17 +61,23 @@ export async function handleDeputyStore(ctx,req,env,signal){
  if(op==='list')return response({accounts:all('SELECT actor, username, label, active FROM team_users ORDER BY username')});
  if(op==='save'){
   const username=cleanUser(x.username),label=typeof x.label==='string'?x.label.trim():'';
-  if(!namePattern.test(username)||!label||label.length>80||typeof x.password!=='string'||x.password.length<14||x.password.length>128||x.password.trim()!==x.password||
-    x.password.toLowerCase().includes(username)||new Set(x.password).size<8||!['create','reset'].includes(x.mode))return response({error:'form'},400);
+  if(!namePattern.test(username)||!label||label.length>80||!['create','reset'].includes(x.mode))return response({error:'form'},400);
+  const pin=cleanPin(x.password);
+  if(pin&&obviousPin(pin))return response({error:'pin'},400);
+  // Continue supporting strong legacy passwords, including saves from an older open tab.
+  const legacy=typeof x.password==='string'&&x.password.length>=14&&x.password.length<=128&&x.password.trim()===x.password&&
+    !x.password.toLowerCase().includes(username)&&new Set(x.password).size>=8;
+  if(!pin&&!legacy)return response({error:'pin'},400);
   const old=one('SELECT actor,generation FROM team_users WHERE username=?',username);
   if(x.mode==='create'&&old||x.mode==='reset'&&!old)return response({error:'account'},409);
   if(!old&&one('SELECT count(*) AS n FROM team_users').n>=30)return response({error:'limit'},409);
-  const salt=random(16),verifier=await psw(x.password,salt,env.OTP_MAC_KEY);
+  const salt=random(16),verifier=await psw(pin||x.password,salt,env.OTP_MAC_KEY);
   return ctx.storage.transactionSync(()=>{
    if(old){
     const result=all('UPDATE team_users SET label=?,salt=?,verifier=?,generation=generation+1,active=1 WHERE username=? AND generation=? RETURNING actor',label,salt,verifier,username,old.generation);
     if(!result.length)return response({error:'account'},409);
     sql.exec('DELETE FROM team_sessions WHERE actor=?',old.actor);
+    sql.exec('DELETE FROM team_rate WHERE key IN (?,?)','user:'+username,'day:'+username);
    }else{
     if(one('SELECT count(*) AS n FROM team_users').n>=30)return response({error:'limit'},409);
     const result=all('INSERT OR IGNORE INTO team_users VALUES(?,?,?,?,?,1,1) RETURNING actor',username,random(16),label,salt,verifier);
@@ -89,14 +100,19 @@ export async function handleDeputyStore(ctx,req,env,signal){
   if(!namePattern.test(username)||typeof x.password!=='string'||!x.password||x.password.length>128||!id.test(x.client||''))return response({error:'credentials'},401);
   const cap=ctx.storage.transactionSync(()=>{
    sql.exec('DELETE FROM team_rate WHERE expires<=?',now);
-   const rk=['global','net:'+x.client,'user:'+username],limits=[90,8,12];
-   if(rk.some((k,i)=>(one('SELECT used FROM team_rate WHERE key=?',k)?.used||0)>=limits[i]))return false;
-   for(const k of rk)sql.exec('INSERT INTO team_rate VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET used=used+1',k,now+900000);
-   return true;
+   const buckets=[['global',90,900000],['net:'+x.client,8,900000],['user:'+username,5,900000],['day:'+username,15,86400000]];
+   let retry=0;
+   for(const [key,limit] of buckets){
+    const row=one('SELECT used, expires FROM team_rate WHERE key=?',key);
+    if(row?.used>=limit)retry=Math.max(retry,row.expires-now);
+   }
+   if(retry)return retry;
+   for(const [key,,window] of buckets)sql.exec('INSERT INTO team_rate VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET used=used+1',key,now+window);
+   return 0;
   });
-  if(!cap)return response({error:'rate'},429);
+  if(cap)return response({error:'rate'},429,{'Retry-After':String(Math.ceil(cap/1000))});
   const u=one('SELECT actor, salt, verifier, generation, active FROM team_users WHERE username=?',username);
-  const verifier=await psw(x.password,u?.salt||'c886483f24ed7e18717cacb892822725',env.OTP_MAC_KEY);
+  const verifier=await psw(cleanPin(x.password)||x.password,u?.salt||'c886483f24ed7e18717cacb892822725',env.OTP_MAC_KEY);
   const valid=equal(verifier,u?.verifier||'6'.repeat(64))&&u?.active===1;
   if(!valid)return response({error:'credentials'},401);
   const token=random(32),tag=await digest(token);

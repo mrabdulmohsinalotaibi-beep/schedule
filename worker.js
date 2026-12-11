@@ -215,6 +215,7 @@ export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!
   if(url.pathname==='/'&&!sealed){const legacy=await store.fetch(new Request('https://internal/state'));if(!legacy.ok)return new Response('Unavailable',{status:503,headers});
    const state=await legacy.json();body=(personal?ownUi(brandedUi(opsLegacyUI)):brandedUi(opsLegacyUI)).replace('__PRIVATE_ORIGINAL__',()=>safe(state.original)).replace('__PRIVATE_CURRENT__',()=>safe({data:state.data,revision:state.revision}));
   }else body=(personal?ownUi(brandedUi(opsUI)):brandedUi(opsUI)).replace('__PRIVATE_MODE__',()=>safe({scope,sealed}));
+  if(personal)body=/<\/body>/i.test(body)?body.replace(/<\/body>/i,'<script defer src="/login/activity.js"></script></body>'):body+'<script defer src="/login/activity.js"></script>';
   return new Response(body,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});
  }
   return new Response('Not found',{status:404,headers});}};

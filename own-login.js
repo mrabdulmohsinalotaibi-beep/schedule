@@ -2,7 +2,8 @@ const uid=/^[a-f0-9]{64}$/;
 const origin='https://schedule.athat.app';
 const ch='__Host-athat_schedule_flow', sess='__Host-athat_schedule_session';
 const te=new TextEncoder(), now=()=>Date.now();
-const otpTTL=10*60000, sessionTTL=24*3600000;
+const day=86400000;
+const otpTTL=10*60000, sessionTTL=400*day, rememberSeconds=sessionTTL/1000;
 const hex=bytes=>Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');
 const rand=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const digest=async val=>hex(new Uint8Array(await crypto.subtle.digest('SHA-256',te.encode(val))));
@@ -36,11 +37,18 @@ export async function ownAuthDO(storage,req,env){
    const scope=await storage.get('ownerScope');
    return uid.test(scope||'')?j({scope}):j({},409);
  }
- if(op==='session'||op==='signout'){
+ if(['session','touch','signout'].includes(op)){
    if(!uid.test(x.token||''))return j({},401);
    const k='session:'+await digest(x.token);
    if(op==='signout'){await storage.delete(k);return ok();}
-   const m=await storage.get(k);return m?.until>now()&&uid.test(m.scope)?j({scope:m.scope}):j({},401);
+   if(op==='touch')return storage.transaction(async tx=>{
+     const m=await tx.get(k),time=now();
+     if(!(m?.until>time&&uid.test(m.scope)))return j({},401);
+     // Renew at most once a day; read-only auth and background requests never renew.
+     if(m.until<time+sessionTTL-day){m.until=time+sessionTTL;await tx.put(k,m);}
+     return j({expires:m.until});
+   });
+   const m=await storage.get(k);return m?.until>now()&&uid.test(m.scope)?j({scope:m.scope,expires:m.until}):j({},401);
  }
  if(!uid.test(x.flow||''))return j({},400);
  const flow=await digest(x.flow), k='otp:'+flow;
@@ -114,6 +122,23 @@ export async function ownLoginRoute(req,env,url,original,script){
    const html=skin(original).replace(/<a class="sign" href="\/">.*?<\/a><a class="secondary" href="\/local">.*?<\/a>/,()=>contents+'<a class="secondary" href="/">الدخول بالطريقة السابقة</a>').replace('تابع بحسابك المعتمد. في الخطوة التالية، ترسل Cloudflare رمز تحقق إلى بريدك.',ready.linked?'أرسل رمز تحقق إلى بريد حسابك المعتمد، ثم أدخله هنا.':'الدخول بالبريد والرمز من داخل الموقع.');
    const fresh=cookie(req,ch)||rand();return new Response(req.method==='HEAD'?null:html,{headers:{...pageHeaders,'Set-Cookie':tag(ch,fresh,1800)}});
  }
+ if(url.pathname==='/login/activity.js'&&['GET','HEAD'].includes(req.method))
+   return new Response(req.method==='HEAD'?null:'('+idleClient.toString()+')();',{headers:{...pageHeaders,'Content-Type':'text/javascript; charset=utf-8'}});
+ if(url.pathname==='/login/activity'){
+   const touch=req.method==='POST'&&ex(req)&&req.headers.get('Sec-Fetch-Site')!=='cross-site';
+   if(!touch&&req.method!=='GET')return j({},403);
+   const token=cookie(req,sess);if(!token)return j({},401);
+   const r=await call(env,touch?'touch':'session',{token});
+   if(r.status===401)return j({},401,{'Set-Cookie':tag(sess,'',0)});
+   if(!r.ok)return j({},503);
+   const {expires}=await r.json();
+   const time=now();
+   const ttl=Math.min(rememberSeconds,Math.max(1,Math.ceil((expires-time)/1000)));
+   // Older open tabs use the returned timestamp directly with setTimeout.
+   // Give them a bounded checkpoint, not the full multi-month expiry.
+   const checkpoint=Math.min(expires,time+day);
+   return j({expires:checkpoint},200,touch?{'Set-Cookie':tag(sess,token,ttl)}:{});
+ }
  if(url.pathname==='/login/auth.js'&&req.method==='GET')return new Response(script,{headers:{...pageHeaders,'Content-Type':'text/javascript; charset=utf-8'}});
  const mapping={'/login/request':'request','/login/verify':'verify','/login/signout':'signout'};
  const op=Object.hasOwn(mapping,url.pathname)?mapping[url.pathname]:null;if(!op)return null;
@@ -132,5 +157,36 @@ export async function ownLoginRoute(req,env,url,original,script){
  const result=await call(env,op,{flow,code:x.code});
  if(!result.ok)return j({error:'invalid'},401);
  const {token}=await result.json();if(!uid.test(token||''))return j({},503);
- return j({ok:true},200,{'Set-Cookie':tag(sess,token,86400)});
+ return j({ok:true},200,{'Set-Cookie':tag(sess,token,rememberSeconds)});
+}
+
+function idleClient(){
+ let inFlight=false,last=0,queued=false,timer=0,deadline=0,clock=0,closed=false;
+ const sleep=60000;
+ function reauth(){
+  closed=true;clearTimeout(timer);clearTimeout(clock);
+  if(document.getElementById('athatSessionEnded'))return;
+  const panel=document.createElement('dialog');panel.id='athatSessionEnded';
+  panel.addEventListener('cancel',e=>e.preventDefault());
+  const title=document.createElement('h2');title.textContent='انتهت جلسة الدخول';
+  const note=document.createElement('p');note.textContent='سجّل دخولك من جديد. بيانات الجدول المحفوظة على جهازك ما تنحذف.';
+  const a=document.createElement('a');a.href='/login';a.textContent='تسجيل الدخول';
+  panel.append(title,note,a);document.body.append(panel);panel.showModal();
+ }
+ function arm(){clearTimeout(clock);clock=setTimeout(()=>{if(!document.hidden)void ping(false);},Math.max(500,Math.min(86401000,deadline-Date.now()+1000)));}
+ function flush(){clearTimeout(timer);timer=setTimeout(()=>{if(queued&&!document.hidden)void ping(true);},Math.max(0,last+sleep-Date.now()));}
+ async function ping(touch){
+  if(closed||inFlight)return;
+  inFlight=true;if(touch){queued=false;last=Date.now();}
+  try{
+   const r=await fetch('/login/activity',{method:touch?'POST':'GET',credentials:'same-origin',cache:'no-store',...(touch?{headers:{'Content-Type':'application/json'},body:'{}',keepalive:true}:{})});
+   if(r.status===401){reauth();return;}
+   if(r.ok){const {expires}=await r.json();if(Number.isFinite(expires)){deadline=expires;arm();}}
+  }catch{}
+  finally{inFlight=false;if(queued&&!document.hidden&&!closed)flush();}
+ }
+ for(const type of ['pointerdown','keydown','wheel','touchstart'])addEventListener(type,e=>{if(e.isTrusted&&!document.hidden&&!closed){queued=true;flush();}},{capture:true,passive:true});
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){if(queued&&!inFlight){clearTimeout(timer);void ping(true);}}else if(!closed){queued=true;flush();}});
+ // A visible open of the authenticated workspace counts; background signaling never does.
+ if(!document.hidden)void ping(true);else void ping(false);
 }

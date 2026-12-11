@@ -19,6 +19,7 @@ await m.link(p=>{
   if(p.includes("attendance-letter-assets"))return new vm.SourceTextModule(fs.readFileSync("attendance-letter-assets.js","utf8"),{context:ctx});
   if(p.includes("cover-operations"))return new vm.SourceTextModule(fs.readFileSync("cover-operations.js","utf8"),{context:ctx});
   if(p==="./ui.js"||p==="./ui-legacy.js")return new vm.SourceTextModule(fs.readFileSync(p,"utf8"),{context:ctx});
+  if(['./deputy-auth.js','./deputy-ui.js','./deputy-owner.js','./deputy-cover-policy.js'].includes(p))return new vm.SourceTextModule(fs.readFileSync(p,'utf8'),{context:ctx});
   throw Error('Unexpected fixture import: '+p);
 });
 await m.evaluate();
@@ -73,9 +74,10 @@ assert.equal((await request('/login/request',{cookie:flow,payload:{email:env.OWN
 const otherPage=await request('/login');const flow2=otherPage.headers.get('Set-Cookie').split(';')[0];
 assert.equal((await request('/login/verify',{cookie:flow2,payload:{code:otp}})).status,401);
 const verified=await request('/login/verify',{cookie:flow,payload:{code:otp}});assert.equal(verified.status,200);
+assert.match(verified.headers.get('Set-Cookie'),/Max-Age=34560000$/);
 const token=verified.headers.get('Set-Cookie').split(';')[0];assert.deepEqual(await verified.json(),{ok:true});
 assert.equal((await request('/login/verify',{cookie:flow,payload:{code:otp}})).status,401);
-const view=await request('/login/workspace',{cookie:token});assert.equal(view.status,200);const viewBody=await view.text();assert.match(viewBody,new RegExp(scope));assert.match(viewBody,/\/login\/workspace\/api\/peer-signal/);assert.match(viewBody,/\/login\/workspace\/api\/local-migration/);assert.match(viewBody,/تقرير إقفال الشهر/);
+const view=await request('/login/workspace',{cookie:token});assert.equal(view.status,200);const viewBody=await view.text();assert.match(viewBody,new RegExp(scope));assert.match(viewBody,/\/login\/workspace\/api\/peer-signal/);assert.match(viewBody,/\/login\/workspace\/api\/local-migration/);assert.match(viewBody,/تقرير إقفال الشهر/);assert.match(viewBody,/src="\/login\/activity\.js"/);
 assert.equal((await request('/login/workspace/api/peer-signal',{cookie:token,payload:{}})).status,200);
 assert.equal((await request('/login/workspace/api/peer-signal',{cookie:token,payload:{},origin:'https://example.test'})).status,403);
 assert.equal((await request('/login/signout',{cookie:token,payload:{},origin:'https://example.test'})).status,403);

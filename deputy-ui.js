@@ -1,8 +1,8 @@
 export const deputyHTML=(logged,transport)=>{
  const body=logged?`<header><h1>متابعة الجدول والانتظار</h1><button id="logout" class="quiet">خروج</button></header><p id="connection" role="status">بانتظار فتح المشاركة على جهاز المالك</p>
- <label for="date">اليوم الدراسي</label><select id="date"></select><p>الجدول الأساسي للعرض فقط. لا تظهر بيانات التواصل أو الإفادات.</p><div id="data"></div>`:`<h1>دخول فريق المدرسة</h1><p>استخدم اسم المستخدم وكلمة المرور التي أنشأها لك المالك.</p><form id="login">
+ <label for="date">اليوم الدراسي</label><select id="date"></select><p>الجدول الأساسي للعرض فقط. لا تظهر بيانات التواصل أو الإفادات.</p><div id="data"></div>`:`<h1>دخول فريق المدرسة</h1><p>استخدم اسم المستخدم ورمز الدخول الذي أعطاك إياه المالك. إذا كان لديك كلمة مرور سابقة، لا تزال تعمل.</p><form id="login">
  <label for="username">اسم المستخدم</label><input id="username" autocomplete="username" dir="ltr" required minlength="3" maxlength="40">
- <label for="password">كلمة المرور</label><input id="password" type="password" autocomplete="current-password" dir="ltr" required maxlength="128"><button>دخول</button></form><p id="status" role="status"></p>`;
+ <label for="password">رمز الدخول أو كلمة المرور</label><input id="password" type="password" autocomplete="current-password" dir="ltr" required maxlength="128"><button>دخول</button></form><p id="status" role="status"></p>`;
  const js=logged?transport+'\n('+deputyApp.toString()+')();':'('+deputyLogin.toString()+')();';
  return '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>فريق المدرسة | جدول الذات</title><style>*{box-sizing:border-box}body{font:16px system-ui,sans-serif;color:#22362a;background:#f5f6f0;margin:0;line-height:1.6}main{max-width:940px;margin:auto;padding:18px}header,.row{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}section,form{border:1px solid #d1d9cc;border-radius:12px;padding:15px;margin:12px 0;background:white}h1{font-size:23px;margin:8px 0}h2{font-size:19px}label{display:block}input,select,button{font:inherit;min-height:44px;border-radius:8px;border:1px solid #879987;padding:7px 10px;max-width:100%;margin:4px 0}form input,form button{width:100%}button{color:white;background:#293e30;cursor:pointer}.quiet{color:#24382a;background:#ecf1e9}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:540px}td,th{padding:6px;border:1px solid #dde4d8;text-align:start}@media(max-width:460px){main{padding:11px}.row{display:block}}</style><main>'+body+'</main><script>'+js+'</script>';
 };
@@ -14,7 +14,10 @@ function deputyLogin(){
    const r=await fetch('/login/team/signin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('username').value,password:$('password').value})});
    $('password').value='';
    if(r.ok){location.replace('/login/team');return;}
-   status.textContent=r.status===429?'محاولات كثيرة. جرّب بعد ربع ساعة.':'تعذّر الدخول. راجع اسم المستخدم وكلمة المرور.';
+   if(r.status===429){
+    const minutes=Math.max(1,Math.ceil((Number(r.headers.get('Retry-After'))||900)/60));
+    status.textContent=minutes>60?'محاولات كثيرة. جرّب لاحقًا أو اطلب من المدير إعادة ضبط الرمز.':'محاولات كثيرة. جرّب بعد '+new Intl.NumberFormat('ar-SA').format(minutes)+' دقيقة.';
+   }else status.textContent='تعذّر الدخول. راجع اسم المستخدم ورمز الدخول أو كلمة المرور.';
   }catch{status.textContent='ما اكتمل الاتصال. جرّب مرة ثانية.';}
   finally{b.disabled=false;}
  });

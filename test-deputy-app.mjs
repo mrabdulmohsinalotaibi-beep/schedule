@@ -72,7 +72,7 @@ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||und
 const [owner,gate,dep]=await Promise.all([browser.newContext({viewport:{width:390,height:850},extraHTTPHeaders:{'x-test-owner':'yes'}}),browser.newContext({extraHTTPHeaders:{'x-test-owner':'yes'}}),browser.newContext({viewport:{width:390,height:850}})]);
 const [a,b,c]=await Promise.all([owner.newPage(),gate.newPage(),dep.newPage()]);
 const errors=[];for(const p of [a,b,c])p.on('pageerror',e=>errors.push(e.message));
-const password='SyntheticCover!2719',post=(e,op,data={})=>e.evaluate(async([op,data])=>{const r=await fetch(op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});return [r.status,await r.json()];},[op,data]);
+const password='٤٧٢٦٩٣',post=(e,op,data={})=>e.evaluate(async([op,data])=>{const r=await fetch(op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});return [r.status,await r.json()];},[op,data]);
 try{
  assert.equal((await owner.request.get(origin+'/connect-login',{maxRedirects:0})).status(),303);
  await a.goto(origin+'/local');await b.goto(origin+'/local');
@@ -91,7 +91,7 @@ try{
  await a.getByText('test-deputy',{exact:true}).waitFor();
  const abd=[...dbs.values()].find(d=>d.prepare("SELECT name FROM sqlite_master WHERE name='team_users'").get());
  assert.ok(abd);const account=abd.prepare('SELECT * FROM team_users').get();assert.notEqual(account.verifier,password);assert.equal(account.verifier.length,64);
- await c.goto(origin+'/login/team');assert.equal((await post(c,'/login/team/signin',{username:'test-deputy',password:'not-the-password'}))[0],401);await c.getByLabel('اسم المستخدم').fill('test-deputy');await c.getByLabel('كلمة المرور').fill(password);
+ await c.goto(origin+'/login/team');assert.equal((await post(c,'/login/team/signin',{username:'test-deputy',password:'not-the-password'}))[0],401);await c.getByLabel('اسم المستخدم').fill('test-deputy');await c.getByLabel('كلمة المرور').fill('472693');
  await c.getByRole('button',{name:'دخول',exact:true}).click();
  await c.getByRole('heading',{name:'متابعة الجدول والانتظار'}).waitFor();
  assert.equal((await dep.request.get(origin+'/api/backups')).status(),403);

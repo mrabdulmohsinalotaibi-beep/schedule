@@ -11,7 +11,7 @@ function ownerFunctions(){
  }
  async function teamPost(op,body={}){
   const r=await fetch('/login/team/admin/'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!r.ok){let info={};try{info=await r.json()}catch{};throw Error(({form:'اختر اسم مستخدم لاتيني من ٣ أحرف على الأقل، وكلمة مرور قوية لا تقل عن ١٤ حرفًا ولا تحتوي اسم المستخدم.',account:'اسم المستخدم موجود أو تغيّر الحساب.',limit:'بلغت الحد الحالي للحسابات.'}[info.error])||'تعذّر تنفيذ طلب إدارة الصلاحية. ادخل بحساب المالك مرة أخرى.');}
+  if(!r.ok){let info={};try{info=await r.json()}catch{};throw Error(({form:'أدخل اسم الشخص واسم مستخدم لاتيني من ٣ أحرف على الأقل.',pin:'اختر رمزًا من ٦ أرقام بدون أرقام متكررة كلها أو تسلسل سهل.',account:'اسم المستخدم موجود أو تغيّر الحساب.',limit:'بلغت الحد الحالي للحسابات.'}[info.error])||'تعذّر تنفيذ طلب إدارة الصلاحية. ادخل بحساب المالك مرة أخرى.');}
   return r.json();
  }
  function deputySharingLabel(){
@@ -86,16 +86,17 @@ function ownerFunctions(){
   }catch(e){if(el.isConnected)el.textContent=e.message;}
  }
  function editDeputyAccount(a){
-  openModal(a?'تغيير كلمة مرور الحساب':'إضافة حساب لفريق المدرسة',
+  openModal(a?'تغيير رمز دخول الحساب':'إضافة حساب لفريق المدرسة',
    '<p class="small">الصلاحية لهذا الحساب: متابعة الجدول والغياب وتوزيع الانتظار، بدون تعديل الجدول الأساسي.</p>'+
    '<div class="field"><label for="depLabel">اسم الشخص</label><input id="depLabel" maxlength="80" value="'+esc(a?.label||'')+'"></div>'+
    '<div class="field"><label for="depUser">اسم المستخدم</label><input id="depUser" maxlength="40" dir="ltr" autocomplete="off" '+(a?'readonly ':'')+'value="'+esc(a?.username||'')+'"></div>'+
-   '<div class="field"><label for="depPass">كلمة المرور التي تختارها</label><input type="password" id="depPass" maxlength="128" autocomplete="new-password" dir="ltr"><small>١٤ حرفًا على الأقل. لن تظهر بعد حفظها.</small></div>',
+   '<div class="field"><label for="depPass">رمز الدخول</label><input type="password" id="depPass" inputmode="numeric" minlength="6" maxlength="6" autocomplete="new-password" dir="ltr"><small>٦ أرقام. لن يظهر الرمز بعد حفظه.</small></div>',
    ()=>false);
   const modal=$('#modal'), save=$('#apply');
   save.onclick=async()=>{
    save.disabled=true;const pass=$('#depPass');
    try{
+    if(!/^[0-9٠-٩۰-۹]{6}$/.test(pass.value))throw Error('أدخل رمزًا من ٦ أرقام.');
     await teamPost('save',{mode:a?'reset':'create',username:$('#depUser').value,label:$('#depLabel').value,password:pass.value});
     pass.value='';if(a&&deputyLink?.actor===a.actor)deputyStop();
     if(modal.isConnected)openDeputyAccounts();

@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import {ownAuthDO,connectOwnLogin,ownLoginRoute,ownScope} from './own-login.js';
+const originalNow=Date.now;
+let now=Date.parse('2026-12-11T00:00Z');Date.now=()=>now;
+const root='https://schedule.athat.app',day=86400000;
+const map=new Map(), mails=[];
+const store={async get(k){return structuredClone(map.get(k))},async put(k,v){map.set(k,structuredClone(v));},async delete(k){for(const x of Array.isArray(k)?k:[k])map.delete(x)},async list({prefix,limit}){return new Map([...map].filter(([k])=>k.startsWith(prefix)).slice(0,limit));}};
+let queue=Promise.resolve();store.transaction=function(f){const p=queue.then(()=>f(this));queue=p.catch(()=>{});return p;};
+const env={OWNER_EMAIL:'fixture@example.invalid',OTP_MAC_KEY:'a'.repeat(64),OTP_FROM:'login@example.invalid',OTP_EMAIL:{send:async v=>mails.push(v)}};
+env.SCHEDULE={idFromName:x=>x,get:()=>({fetch:r=>ownAuthDO(store,r,env)})};
+const scope='b'.repeat(64);
+const req=(p,c,method='GET',data={},origin=root)=>new Request(root+p,{method,headers:{...(c?{cookie:c}:{}),...(method==='POST'?{origin,'content-type':'application/json'}:{})},...(method==='POST'?{body:JSON.stringify(data)}:{})});
+const route=(...x)=>{const r=req(...x);return ownLoginRoute(r,env,new URL(r.url),'<html></html>','');};
+const stateKey=async c=>'session:'+Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(c.split('=')[1]))).toString('hex');
+const st=async c=>map.get(await stateKey(c))?.until;
+const ck=r=>r.headers.get('set-cookie').split(';')[0];
+const signIn=async()=>{
+ now+=61000;
+ const flow=ck(await route('/login'));
+ assert.equal((await route('/login/request',flow,'POST',{email:env.OWNER_EMAIL})).status,200);
+ const code=mails.at(-1).text.match(/\d{6}/)[0];
+ const r=await route('/login/verify',flow,'POST',{code});
+ assert.equal(r.status,200);assert.match(r.headers.get('set-cookie'),/Max-Age=34560000$/);
+ return ck(r);
+};
+try{
+ assert.equal((await connectOwnLogin(env,scope)).status,200);
+ const a=await signIn(),b=await signIn(), first=await st(a), second=await st(b);
+ assert.notEqual(a,b);
+ assert.equal(second,now+400*day);
+ now+=30*day;
+ assert.equal(await ownScope(req('/login/workspace',a),env),scope);
+ const check=await route('/login/activity',a);
+ assert.equal(check.status,200);
+ assert.equal(check.headers.get('set-cookie'),null);
+ assert.equal((await check.json()).expires,now+day);  // safe for timer in older open tabs
+ assert.equal(await st(a),first);
+ assert.equal(await st(b),second);
+ assert.equal((await route('/login/activity',a,'POST',{},'https://else.invalid')).status,403);
+ const renewed=await route('/login/activity',a,'POST');
+ assert.equal(renewed.status,200);
+ assert.match(renewed.headers.get('set-cookie'),/Secure; HttpOnly; SameSite=Strict; Max-Age=34560000$/);
+ assert.equal(await st(a),now+400*day);
+ assert.equal(await st(b),second);
+ now+=60000;
+ await route('/login/activity',a,'POST');
+ assert.equal(await st(a),now-60000+400*day); // do not write again in the same day
+ const legacy=await stateKey(b);
+ map.get(legacy).until=now+2*day;
+ const migrated=await route('/login/activity',b,'POST');
+ assert.equal(migrated.status,200);
+ assert.match(migrated.headers.get('set-cookie'),/Max-Age=34560000$/);
+ assert.equal(await st(b),now+400*day);
+ const ended=await route('/login/signout',a,'POST');
+ assert.equal(ended.status,200);
+ assert.match(ended.headers.get('set-cookie'),/Max-Age=0$/);
+ assert.equal(await ownScope(req('/login/workspace',a),env),false);
+ assert.equal((await route('/login/activity',a,'POST')).status,401);
+ assert.equal(await ownScope(req('/login/workspace',b),env),scope);
+ now+=401*day;
+ assert.equal((await route('/login/activity',b,'POST')).status,401);
+ console.log('PASS: owner remains signed in after 30 days, existing session renewal, checkpoint compatibility, secure cookie, independent sign-out and expiry');
+}finally{Date.now=originalNow;}

@@ -1,0 +1,1 @@
+Mozilla PDF.js v6.5.438, build 0a4153349; Apache-2.0. The browser and worker builds are served verbatim as JavaScript. Files end in .txt so the edge runtime imports them as text rather than evaluating browser code. The PDF itself is never sent to the edge runtime.

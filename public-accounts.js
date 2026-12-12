@@ -1,6 +1,8 @@
 import {createHmac, pbkdf2Sync, timingSafeEqual} from 'node:crypto';
 const enc=new TextEncoder(), HOUR=3600000, DAY=24*HOUR, TOKEN_TTL=25*60000, SESSION_TTL=30*DAY;
 const base='/login/schools', app=base+'/app', cookieName='__Secure-athat-school';
+const resendFrom='activation@login-mail.athat.app';
+const resendKey=env=>typeof env.RESEND_API_KEY==='string'&&/^re_[A-Za-z0-9_-]{10,180}$/.test(env.RESEND_API_KEY);
 const h64=/^[0-9a-f]{64}$/;
 const coreHeaders={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','X-Robots-Tag':'noindex, nofollow'};
 const J=(x={},status=200,h={})=>Response.json(x,{status,headers:{...coreHeaders,...h}});
@@ -20,7 +22,7 @@ function addr(v){
  return {raw:v,id:domain==='gmail.com'||domain==='googlemail.com'?local.split('+')[0].replaceAll('.','')+'@gmail.com':v};
 }
 function reserved(email,env){return [env.OWNER_EMAIL,env.ACCESS_UNIFIED_OWNER_EMAIL].some(v=>addr(v)?.id===email);}
-export function publicAccountsEnabled(env){return env.PUBLIC_SIGNUP_ENABLED==='1'&&h64.test(env.PUBLIC_APP_PEPPER||'')&&Boolean(env.PUBLIC_EMAIL&&env.PUBLIC_EMAIL_FROM);}
+export function publicAccountsEnabled(env){return env.PUBLIC_SIGNUP_ENABLED==='1'&&h64.test(env.PUBLIC_APP_PEPPER||'')&&resendKey(env);}
 const safePass=p=>typeof p==='string'&&Array.from(p).length>=15&&enc.encode(p).length<=256;
 const hashPass=(password,salt,pepper)=>pbkdf2Sync(password,pepper+':'+salt,600000,32,'sha256').toString('hex');
 async function read(req,max){
@@ -74,7 +76,7 @@ export async function publicAccountStore(storage,req,env){
  let x;try{x=await read(req,8192)}catch{return fail();}
  const now=Date.now();
  if(op==='quota'){
-  const slots={login:[20,600000],verify:[12,600000],begin:[6,HOUR],mailGlobal:[200,DAY]};
+  const slots={login:[20,600000],verify:[12,600000],begin:[6,HOUR],mailGlobal:[80,DAY],mailBurst:[2,1000]};
   if(!Object.hasOwn(slots,x.kind))return fail();
   const k='quota:'+x.kind, [limit,ms]=slots[x.kind];
   const allowed=await storage.transaction(async tx=>{const next=quota(await tx.get(k),now,limit,ms);if(!next)return false;await tx.put(k,next);return true;});
@@ -105,11 +107,16 @@ export async function publicAccountStore(storage,req,env){
   const url='https://schedule.athat.app'+base+'/confirm#'+encodeURIComponent(email.raw)+':'+ticket;
   const what=x.purpose==='signup'?'تفعيل حسابك':'إعادة تعيين كلمة المرور';
   try{
-   await env.PUBLIC_EMAIL.send({from:{email:env.PUBLIC_EMAIL_FROM,name:'جدول الذات'},to:email.raw,subject:what+' في جدول الذات',text:what+' عبر الرابط التالي خلال ٢٥ دقيقة:\n\n'+url+'\n\nتجاهل الرسالة إذا لم تطلبها.'});
-  }catch(e){
+   const message=await fetch('https://api.resend.com/emails',{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'schedule-account/'+tag},
+    body:JSON.stringify({from:'جدول الذات <'+resendFrom+'>',to:[email.raw],subject:what+' في جدول الذات',text:what+' عبر الرابط التالي خلال ٢٥ دقيقة:\n\n'+url+'\n\nتجاهل الرسالة إذا لم تطلبها.'})
+   });
+   if(!message.ok){void message.body?.cancel().catch(()=>{});throw Error('mail unavailable');}
+   const result=await message.json();
+   if(typeof result.id!=='string'||!/^[a-f0-9-]{36}$/i.test(result.id))throw Error('mail unconfirmed');
+  }catch{
    await storage.transaction(async tx=>{const c=await tx.get('challenge');if(same(c?.tag,tag))await tx.delete('challenge');});
-   // Cloudflare plan restrictions must never be reported as a successful activation.
-   if(String(e?.code||'').includes('PLAN_RESTRICTED')||String(e?.message||'').includes('PLAN_RESTRICTED'))return fail('mail_unavailable',503);
    return fail('mail_unavailable',503);
   }
   return J({ok:true});
@@ -220,6 +227,7 @@ export async function publicAccountRoute(req,env,url,legacy){
   if(!guard.ok)return guard;
   const key=await ident(mail.id,env);
   if(kind==='begin'){
+   const burst=await inside(env,'school-auth-mail-burst-v1','quota',{kind:'mailBurst'});if(!burst.ok)return burst;
    const global=await inside(env,'school-auth-mail-budget-v1','quota',{kind:'mailGlobal'});
    if(!global.ok)return global;
    return accountCall(env,key,'begin',{email:mail.raw,purpose:task});

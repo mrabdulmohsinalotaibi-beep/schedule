@@ -136,7 +136,32 @@ function pdfImportClient(){
   toast('أضيف جدول مستقل. تابع حالة الحفظ أعلى الصفحة.');
  }
 }
+// Match each column to a named day and period rather than literal accents or position.
+export function tabularScheduleColumns(head,days){
+ const clean=v=>String(v??'').normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,'').replace(/[أإآٱ]/g,'ا').replace(/[ـ\p{M}]/gu,'').replace(/[٠-٩۰-۹]/g,c=>String(c.charCodeAt(0)-(c<'۰'?0x660:0x6f0))).trim();
+ const day=v=>clean(v).replace(/[\s:–—-]/g,'').replace(/^يوم/,'');
+ const canonical=v=>({احد:'الاحد',اثنين:'الاثنين',اثنان:'الاثنين',ثلاثاء:'الثلاثاء',اربعاء:'الاربعاء',خميس:'الخميس'})[day(v).replace(/^ال/,'')]||'';
+ const startError='لم يتعرّف الموقع على صف عناوين جدول المعلمين. اختر الملف الذي يبدأ بالمعلم ثم المادة ثم النصاب.';
+ if(!Array.isArray(head)||head.length!==38||!['المعلم','اسم المعلم'].includes(clean(head[0]))||!['المادة','التخصص'].includes(clean(head[1]))||!['النصاب','النصاب المستهدف'].includes(clean(head[2])))throw Error(startError);
+ const ids=days.map(canonical);
+ if(ids.length!==5||ids.some(x=>!x)||new Set(ids).size!==5)throw Error('أسماء أيام الجدول المفتوح غير واضحة. لم تُنقل أي حصص.');
+ const slots=Array(35).fill(-1);
+ for(let c=3;c<head.length;c++){
+  const m=clean(head[c]).match(/^(.+?)[\s:|–—-]*(?:الحصة[\s:–—-]*)?([1-7])$/u);
+  const d=m?ids.indexOf(canonical(m[1])):-1;
+  if(d<0)throw Error('عنوان اليوم أو الحصة غير معروف في العمود '+(c+1)+'. لم تُنقل أي حصص.');
+  const i=d*7+Number(m[2])-1;
+  if(slots[i]!==-1)throw Error('تكرر عنوان اليوم والحصة في الملف. لم تُنقل أي حصص.');
+  slots[i]=c;
+ }
+ if(slots.some(x=>x<0))throw Error('ينقص الملف عنوان حصة. لم تُنقل أي حصص.');
+ return slots;
+}
 export function enhanceSchedulePdfImport(html){
+ const strict="function csvPlan(rows){if(rows[0]?.length!==38||rows[0][0]!=='المعلم'||!data.days.flatMap(d=>Array.from({length:7},(_,p)=>`${d} ${p+1}`)).every((h,i)=>rows[0][i+3]===h))throw Error('استخدم ملف CSV الصادر من جداول الذات');";
+ const exact=strict;
+ if(!html.includes(exact)||!html.includes('values:r.slice(3).map(norm)'))throw Error('Missing tabular schedule import anchors');
+ html=html.replace(exact,()=>tabularScheduleColumns.toString()+'\nfunction csvPlan(rows){const columnSlots=tabularScheduleColumns(rows[0],data.days);').replace('values:r.slice(3).map(norm)','values:columnSlots.map(c=>norm(r[c]))');
  const ident="${btn('تغيير اسم الجدول المفتوح','editSchedulePortfolio(true)')}";
  const alternative="+btn('تغيير اسم الجدول المفتوح','editSchedulePortfolio(true)')";
  const chosen=html.includes(ident)?ident:alternative;

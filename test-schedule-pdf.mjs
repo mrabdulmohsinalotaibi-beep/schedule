@@ -55,7 +55,7 @@ const makePdf=async (conflict=false)=>{
 };
 await new Promise(ok=>server.listen(0,'127.0.0.1',ok));
 const origin='http://127.0.0.1:'+server.address().port;
-const page=await browser.newPage({viewport:{width:390,height:820}});
+const page=await browser.newPage({acceptDownloads:true,viewport:{width:390,height:820}});
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 const click=name=>page.getByRole('button',{name,exact:true}).first().click();
 async function read(buffer){await click('إدارة الجداول');await click('استيراد PDF إلى جدول جديد');await page.locator('#schedulePdfFile').setInputFiles({name:'جدول عينة.pdf',mimeType:'application/pdf',buffer});}
@@ -100,6 +100,34 @@ try{
  assert.equal(saves,1);
  const failed=Buffer.from('%PDF-invalid');
  await read(failed);await page.getByText('لم تُستورد أي بيانات.').waitFor({timeout:7500}); assert.equal(saves,1);
+ await click('إلغاء');
+ const created=await page.evaluate(()=>{
+  const teachers=Array.from({length:39},(_,n)=>({id:'fictional-'+n,name:'معلم تجريبي '+n,slots:Array.from({length:35},(_,p)=>{
+   if((n+p)%4===0)return {value:'',subject:'',note:'',source:''};
+   return {value:(n+1)+'/1',subject:p%2?'اللغة العربية':'رياضيات',note:'',source:''};
+  })}));
+  data.teachers=teachers;data.absences=[{id:'synthetic-secret',t:'fictional-0',date:'2026-01-01',reason:'PRIVATE_ABSENCE_ONLY'}];
+  data.teachers[0].phone='PRIVATE_PHONE_ONLY';
+  return teachers.map(t=>[t.name,t.slots.map(s=>[s.value,s.subject])]);
+ });
+ await click('إدارة الجداول');
+ const pending=page.waitForEvent('download',{timeout:15000});
+ await click('تنزيل PDF قابل للاستيراد');
+ const download=await pending,native=await readFile(await download.path());
+ assert.equal(native.subarray(0,5).toString(),'%PDF-');
+ await click('إلغاء');await read(native);
+ await page.getByText('معاينة الجدول المستورد',{exact:true}).waitFor({timeout:7500});
+ const extracted=await page.evaluate(()=>pdfReview.teachers.map(t=>[t.name,t.slots.map(s=>[s.value,s.subject])]));
+ assert.deepEqual(extracted.sort((a,b)=>a[0].localeCompare(b[0])),created.sort((a,b)=>a[0].localeCompare(b[0])));
+ assert.equal(await page.evaluate(()=>pdfReview.issues.length),0);
+ const bytes=native.toString('latin1'), encoded=bytes.match(/ATHAT-WEEKLY-PDF-V1:([A-Za-z0-9+/=]+)/)?.[1];
+ assert.ok(encoded);
+ const payload=Buffer.from(encoded,'base64').toString('utf8');
+ assert.doesNotMatch(payload,/PRIVATE_|fictional-|synthetic-secret/);
+ const reader=schedulePdfReader();
+ const gaps=reader.combine([{days:[0],groups:[{name:'A',target:'',subject:'رياضيات',contents:new Map([[0,['1/1']]])}]},
+   {days:[1,2,3,4],groups:[{name:'B',target:'',subject:'علوم',contents:new Map([[7,['2/1']]])}]}]);
+ assert.deepEqual(gaps.coverage,[{name:'A',days:[1,2,3,4]},{name:'B',days:[0]}]);
  assert.deepEqual(errors,[]);
  assert.throws(()=>schedulePdfReader().parsePage([]),/صورة بدون نص/);
  console.log('PASS actual Arabic RTL PDF, exact slots/materials, cancellation, warnings, separate table and invalid PDF');

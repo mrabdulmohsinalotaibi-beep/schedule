@@ -180,17 +180,23 @@ export function schedulePdfReader(){
     byName.set(k,row);
    }
   }
-  const teachers=[...byName.values()].map(({days:_,...x})=>{
+  const coverage=[];
+  const teachers=[...byName.values()].map(({days:seen,...x})=>{
+   const absent=[...importedDays].filter(d=>!seen.has(d));
+   if(absent.length)coverage.push({name:x.name,days:absent.sort()});
    x.slots=x.slots.map((s)=>s||{value:'',subject:'',note:'',source:''});
    const subjects=[...new Set(x.slots.map(s=>s.subject).filter(Boolean))];
    x.subject=subjects[0]||'';x.secondarySubject=subjects[1]||'';
    return x;
   });
+  return summarize(teachers,[...importedDays].sort(),coverage);
+ }
+ function summarize(teachers,importedDays,coverage){
   if(teachers.length>500)issue('عدد المعلمين يتجاوز ٥٠٠ معلم.');
   const classes=new Set(),subjects=new Set(),hits=new Map(),issues=[];let lessons=0,count=0;
   for(const t of teachers)for(const [i,s] of t.slots.entries()){
-   if(!s.value)continue;count++;
    if(s.note)issues.push({name:t.name,i,text:s.note});
+   if(!s.value)continue;count++;
    if(s.subject)subjects.add(s.subject);
    if(!/^\d+\/\d+$/.test(s.value))continue;
    lessons++;classes.add(s.value);
@@ -200,7 +206,37 @@ export function schedulePdfReader(){
   }
   if(!count)issue('لم تُستخرج أي حصص أو رموز من الجدول.');
   if(!lessons)issue('لم تُقرأ رموز فصول موثوقة مثل ١/٢، فلا يمكن إنشاء جدول حصص كامل.');
-  return {teachers,classes:[...classes],subjects:[...subjects],issues,days:[...importedDays].sort(),lessons,count};
+  return {teachers,classes:[...classes],subjects:[...subjects],issues,days:importedDays,coverage,lessons,count};
  }
- return {parsePage,combine,days,translate};
+ const nativePrefix='ATHAT-WEEKLY-PDF-V1:';
+ function encodeNative(teachers){
+  if(!teachers.length||teachers.length>50)issue('يدعم ملف A3 القابل للاستيراد من معلم واحد إلى ٥٠ معلمًا.');
+  const text=(v,max)=>{const a=String(v||'');if(a.length>max||/[\u0000-\u001f\u007f]/.test(a))issue('توجد خانة طويلة أو غير قابلة للتصدير. لم يُنشأ الملف.');return a;};
+  const table=teachers.map(t=>[text(t.name,140),t.slots.map(s=>[text(s.value,120),text(s.subject,100),s.note||s.value==='؟'?1:0])]);
+  const bytes=new TextEncoder().encode(JSON.stringify(table));
+  let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  const payload=btoa(raw);if(payload.length>790000)issue('حجم تفاصيل الجدول أكبر من حد ملف A3 القابل للاستيراد.');
+  return nativePrefix+payload;
+ }
+ function decodeNative(key){
+  if(typeof key!=='string'||!key.startsWith(nativePrefix))return null;
+  try{
+   const payload=key.slice(nativePrefix.length);
+   if(payload.length>790000||!/^[A-Za-z0-9+/]+={0,2}$/.test(payload))throw Error();
+   const list=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(payload),c=>c.charCodeAt(0))));
+   const valid=(v,max)=>typeof v==='string'&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
+   if(!Array.isArray(list)||list.length<1||list.length>50)throw Error();
+   const teachers=list.map(row=>{
+    if(!Array.isArray(row)||row.length!==2||!valid(row[0],140)||!row[0].trim()||!Array.isArray(row[1])||row[1].length!==35)throw Error();
+    const slots=row[1].map(s=>{
+     if(!Array.isArray(s)||s.length!==3||!valid(s[0],120)||!valid(s[1],100)||![0,1].includes(s[2]))throw Error();
+     return {value:s[0],subject:s[1],note:s[2]?'الخانة معلّمة للمراجعة في ملف المصدر':'',source:s[0]||s[2]?'PDF':''};
+    });
+    const subjects=[...new Set(slots.map(s=>s.subject).filter(Boolean))];
+    return {name:row[0],subject:subjects[0]||'',secondarySubject:subjects[1]||'',target:null,slots};
+   });
+   return summarize(teachers,[0,1,2,3,4],[]);
+  }catch(e){if(/[\u0600-\u06ff]/.test(e?.message||''))throw e;issue('بيانات جدول الذات المضمّنة في هذا الملف غير سليمة. نزّل نسخة جديدة من مصدرها.');}
+ }
+ return {parsePage,combine,days,translate,encodeNative,decodeNative};
 }

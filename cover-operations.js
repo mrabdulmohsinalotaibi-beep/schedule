@@ -377,12 +377,39 @@ function clientOperations(){
   changeTeacherDisplaySort(select);
   if(prev)$('#teacherDisplaySort')?.focus();
  }
+ let activeMasterGrade=-1, masterGradeTable=null;
+ function masterGradeOptions(){
+  const scope=shownStages();
+  return [...new Map([...stageCatalog().byClass.values()].filter(s=>s.gradeTone>=0&&(!scope||scope.has(s.key))).map(s=>[s.gradeTone,s])).values()].sort((a,b)=>a.gradeTone-b.gradeTone);
+ }
+ function masterGradeSelection(options){
+  const here=typeof portfolioId==='undefined'?'primary':portfolioId;
+  if(masterGradeTable!==here){activeMasterGrade=-1;masterGradeTable=here;}
+  if(activeMasterGrade<0)return null;
+  const match=(options||masterGradeOptions()).find(s=>s.gradeTone===activeMasterGrade);
+  if(!match)activeMasterGrade=-1;
+  return match||null;
+ }
+ function selectMasterGrade(n){
+  if(!Number.isInteger(n)||n<-1||n>11||(n!==-1&&!masterGradeOptions().some(s=>s.gradeTone===n)))return;
+  masterGradeSelection();
+  activeMasterGrade=n;
+  render();
+  document.querySelector('[data-master-grade="'+n+'"]')?.focus({preventScroll:true});
+ }
+ function masterGradeCodes(){
+  const wanted=masterGradeSelection();
+  return wanted?new Set([...stageCatalog().byClass].filter(([,s])=>s.gradeTone===wanted.gradeTone).map(([id])=>id)):null;
+ }
  function masterStageRows(teachers){
-  const catalogue=stageCatalog(),{tones,unknown}=catalogue,grouped=masterStageOn(),seen=new Map(),buckets=new Map(),scope=shownStages();
+  const catalogue=stageCatalog(),{tones,unknown}=catalogue,grouped=masterStageOn(),seen=new Map(),buckets=new Map(),scope=shownStages(),gradeOptions=masterGradeOptions(),grade=masterGradeSelection(gradeOptions);
   const rows=[];
   for(const t of teachers){
-   const {stages,visible,lessons,hide}=teacherStageView(t,catalogue,scope);
-   if(hide)continue;
+   const original=teacherStageView(t,catalogue,scope);
+   if(original.hide)continue;
+   const stages=original.stages,visible=grade?original.visible.map((v,i)=>!!(v&&stages[i]?.gradeTone===grade.gradeTone)):original.visible;
+   const lessons=grade?visible.filter(Boolean).length:original.lessons;
+   if(grade&&!lessons)continue;
    const visibleStages=stages.filter((v,i)=>v&&visible[i]);
    const keys=new Set(visibleStages.map(v=>v.key));
    for(const s of visibleStages)seen.set(s.gradeLabel||s.label,s);
@@ -395,14 +422,17 @@ function clientOperations(){
    }
   }
   if(grouped)for(const k of [...tones.keys(),''])for(const r of buckets.get(k)||[])rows.push(r);
-  return {rows,legend:[...seen.values()].sort((a,b)=>(a.tone<0?99:a.tone)-(b.tone<0?99:b.tone)||a.gradeTone-b.gradeTone),grouped,teacherCount:new Set(rows.map(r=>r.t.id)).size};
+  return {rows,legend:[...seen.values()].sort((a,b)=>(a.tone<0?99:a.tone)-(b.tone<0?99:b.tone)||a.gradeTone-b.gradeTone),grade,gradeOptions,grouped,teacherCount:new Set(rows.map(r=>r.t.id)).size};
  }
  function stageSlotVisible(row,i){
   return row.visible[i]&&(!row.stage||(row.stages[i]?row.stages[i].key===row.stage.key:row.first));
  }
  function stageLegend(view){
-  if(!view.legend.length&&!view.grouped)return '';
-  return '<div class="master-stage-legend" aria-label="ألوان الصفوف الدراسية">'+view.legend.map(s=>'<span'+(s.gradeTone<0?'':' data-grade-tone="'+s.gradeTone+'"')+'>'+esc(s.gradeLabel||s.label)+'</span>').join('')+(view.grouped?'<small>تظهر حصص كل مرحلة في صفها، والنصاب محسوب للمرحلة فقط.</small>':'')+'</div>';
+  const options=view.gradeOptions||[], picked=view.grade?.gradeTone??-1;
+  if(!options.length)return '';
+  const control=(n,label)=>'<button type="button" class="master-grade-filter" data-master-grade="'+n+'" '+(n>=0?'data-grade-tone="'+n+'" ':'')+'aria-pressed="'+(n===picked)+'" onclick="selectMasterGrade('+n+')">'+esc(label)+'</button>';
+  const state=picked<0?(view.grouped?'تظهر حصص كل مرحلة في صفها. اختر صفًا لعرض جدوله وحده.':'اختر صفًا لعرض جدوله وحده.'):'يظهر معلمو '+view.grade.gradeLabel+' وحصصه فقط. النصاب المعروض خاص بهذا الصف.';
+  return '<div class="master-stage-legend" role="group" aria-label="تصفية الجدول حسب الصف الدراسي">'+control(-1,'كل الصفوف')+options.map(s=>control(s.gradeTone,s.gradeLabel)).join('')+'<small role="status">'+esc(state)+'</small></div>';
  }
  function masterStageBody(view,days,cs,showSubjects){
   let prev=null;
@@ -539,7 +569,7 @@ function clientOperations(){
    const wanted=dayFilter==='all'?days.map((_,i)=>i):[Number(dayFilter)], showSubjects=masterShowsSubjects();
    const teachers=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
    const {rows}=masterStageRows(teachers);
-   return {title:'الجدول العام للمعلمين',name:'الجدول-العام.pdf',note:footer,headers:['المعلم',...printableColumns,'النصاب'],widths:[260,...Array(7).fill(150),150],groups:wanted.map(d=>({subtitle:days[d]||'',rows:rows.map(row=>[row.t.name+(row.stage?' · '+row.stage.label:''),...Array.from({length:7},(_,p)=>{const i=d*7+p;return stageSlotVisible(row,i)?subjects(row.t.slots[i],showSubjects):'—'}),row.load])}))};
+   return {title:masterGradeSelection()?'جدول '+masterGradeSelection().gradeLabel:'الجدول العام للمعلمين',name:masterGradeSelection()?'جدول-'+masterGradeSelection().gradeLabel+'.pdf':'الجدول-العام.pdf',note:footer,headers:['المعلم',...printableColumns,'النصاب'],widths:[260,...Array(7).fill(150),150],groups:wanted.map(d=>({subtitle:days[d]||'',rows:rows.map(row=>[row.t.name+(row.stage?' · '+row.stage.label:''),...Array.from({length:7},(_,p)=>{const i=d*7+p;return stageSlotVisible(row,i)?subjects(row.t.slots[i],showSubjects):'—'}),row.load])}))};
   }
   if(kind==='teacher'){
    const ts=scopedTeachers(),t=ts.find(x=>x.id===teacherFilter)||ts[0];if(!t)throw Error('لا يوجد معلم للطباعة');
@@ -576,7 +606,7 @@ function clientOperations(){
   const {rows,teacherCount}=masterStageRows(teachers);
   if(rows.length>weeklyA3MaxTeachers)throw Error('للطباعة المقروءة على ورقة A3 واحدة، صفِّ النتائج إلى ٥٠ صفًا أو أقل، أو اختر A4.');
   const summary=[teacherCount+' معلّمًا','الأسبوع الدراسي كاملًا',label,query.trim()?'بحث: '+query.trim():'',reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
-  return {paper:'a3',title:'الجدول العام للمعلمين',school:data.school,name:'الجدول-الأسبوعي-A3.pdf',summary,days:[...data.days],periods:data.periods,
+  return {paper:'a3',title:masterGradeSelection()?'جدول '+masterGradeSelection().gradeLabel:'الجدول العام للمعلمين',school:data.school,name:masterGradeSelection()?'جدول-'+masterGradeSelection().gradeLabel+'-A3.pdf':'الجدول-الأسبوعي-A3.pdf',summary,days:[...data.days],periods:data.periods,
    rows:rows.map(row=>({name:row.t.name+(row.stage?' · '+row.stage.label:''),nameReview:!!row.t.nameNote,load:row.load,tone:row.stage?.tone,
     slots:Array.from({length:data.days.length*data.periods},(_,i)=>{const slot=stageSlotVisible(row,i)?row.t.slots[i]:null;return {value:slot?.value||'—',subject:showSubjects&&slot?.value?slot.subject||'':'',review:!!slot?.note||slot?.value==='؟',tone:slot?row.stages[i]?.gradeTone:undefined};})}))};
  }

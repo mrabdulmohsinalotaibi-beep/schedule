@@ -1,7 +1,7 @@
-import {createHmac, pbkdf2Sync, timingSafeEqual} from 'node:crypto';
+import {createHmac, scryptSync, timingSafeEqual} from 'node:crypto';
 const enc=new TextEncoder(), HOUR=3600000, DAY=24*HOUR, TOKEN_TTL=25*60000, SESSION_TTL=30*DAY;
 const base='/login/schools', app=base+'/app', cookieName='__Secure-athat-school';
-const resendFrom='activation@login-mail.athat.app';
+const resendFrom='schedule-activation@mail.athat.app';
 const resendKey=env=>typeof env.RESEND_API_KEY==='string'&&/^re_[A-Za-z0-9_-]{10,180}$/.test(env.RESEND_API_KEY);
 const h64=/^[0-9a-f]{64}$/;
 const coreHeaders={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','X-Robots-Tag':'noindex, nofollow'};
@@ -24,7 +24,7 @@ function addr(v){
 function reserved(email,env){return [env.OWNER_EMAIL,env.ACCESS_UNIFIED_OWNER_EMAIL].some(v=>addr(v)?.id===email);}
 export function publicAccountsEnabled(env){return env.PUBLIC_SIGNUP_ENABLED==='1'&&h64.test(env.PUBLIC_APP_PEPPER||'')&&resendKey(env);}
 const safePass=p=>typeof p==='string'&&Array.from(p).length>=15&&enc.encode(p).length<=256;
-const hashPass=(password,salt,pepper)=>pbkdf2Sync(password,pepper+':'+salt,600000,32,'sha256').toString('hex');
+const hashPass=(password,salt,pepper)=>scryptSync(createHmac('sha256',pepper).update('school-password:'+password).digest(),salt,32,{N:32768,r:8,p:3,maxmem:64*1024*1024}).toString('hex');
 async function read(req,max){
  const n=req.headers.get('Content-Length');if(n&&Number(n)>max)throw Error('large');
  const reader=req.body?.getReader();if(!reader)throw Error('missing');
@@ -108,7 +108,7 @@ export async function publicAccountStore(storage,req,env){
   const what=x.purpose==='signup'?'تفعيل حسابك':'إعادة تعيين كلمة المرور';
   try{
    const message=await fetch('https://api.resend.com/emails',{
-    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    method:'POST',redirect:'manual',signal:AbortSignal.timeout(8000),
     headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'schedule-account/'+tag},
     body:JSON.stringify({from:'جدول الذات <'+resendFrom+'>',to:[email.raw],subject:what+' في جدول الذات',text:what+' عبر الرابط التالي خلال ٢٥ دقيقة:\n\n'+url+'\n\nتجاهل الرسالة إذا لم تطلبها.'})
    });
@@ -219,6 +219,8 @@ export async function publicAccountRoute(req,env,url,legacy){
   let x;try{x=await read(req,4096)}catch{return fail();}
   const mail=addr(x.email);
   if(!mail)return fail('invalid');
+  if(env.PUBLIC_SIGNUP_TEST&&mail.raw!==env.PUBLIC_SIGNUP_TEST)return fail('unavailable',503);
+  if(!env.PUBLIC_SIGNUP_TEST&&mail.raw.endsWith('@resend.dev'))return fail('invalid',400);
   if(reserved(mail.id,env))return task==='signup'||task==='reset'?J({ok:true}):fail('invalid',401);
   const ip=req.headers.get('CF-Connecting-IP'),kind=task==='signup'||task==='reset'?'begin':task;
   if(!ip)return fail('unavailable',503);

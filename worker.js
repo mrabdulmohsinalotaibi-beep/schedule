@@ -1,3 +1,4 @@
+import {enhanceSimpleNavigation} from './simple-navigation.js';
 import {enhanceSchedulePdfImport} from './schedule-pdf-import.js';
 import schedulePdfJs from './vendor/schedule-pdf/pdf.min.mjs.txt';
 import schedulePdfWorker from './vendor/schedule-pdf/pdf.worker.min.mjs.txt';
@@ -17,7 +18,7 @@ if(transportStart<0||transportEnd<0)throw Error('Missing team transport');
 const deputyTransport=UI.slice(transportStart,transportEnd).replace('return {start,stop,send,peers};','return {start,stop,send,peers,id};').replace("let next=1600;","let next=endpoint.includes('/login/team')?3000:1600;");
 const teamUI=installDeputyOwner(UI.replace('return {start,stop,send,peers};','return {start,stop,send,peers,id};').replace("let next=1600;","let next=endpoint.includes('/login/team')?3000:1600;").replace('function settings(){let s=data.settings;return `','function settings(){let s=data.settings;return `<section class="panel"><h2>فريق المدرسة</h2><p>متابعة الجدول وتوزيع الانتظار بحساب منفصل.</p>${btn("صلاحيات فريق المدرسة","openDeputyAccounts()","primary")}</section>'),createDeputyCoverPolicy);
 const baseOpsUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(teamUI),true)), baseOpsLegacyUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false));
-const opsUI=enhanceSchedulePdfImport(baseOpsUI),opsLegacyUI=enhanceSchedulePdfImport(baseOpsLegacyUI);
+const opsUI=enhanceSimpleNavigation(enhanceSchedulePdfImport(baseOpsUI)),opsLegacyUI=enhanceSimpleNavigation(enhanceSchedulePdfImport(baseOpsLegacyUI));
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json=(v,status=200)=>Response.json(v,{status,headers});

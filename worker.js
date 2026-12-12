@@ -1,3 +1,4 @@
+import {publicAccountRoute,publicAccountStore,publicAccountsEnabled,initializePublicSchedule} from './public-accounts.js';
 import {enhanceSimpleNavigation} from './simple-navigation.js';
 import {enhanceSchedulePdfImport} from './schedule-pdf-import.js';
 import schedulePdfJs from './vendor/schedule-pdf/pdf.min.mjs.txt';
@@ -106,6 +107,12 @@ export class ScheduleStore extends DurableObject{
  migration(){return this.sql.exec('SELECT revision,receipt FROM local_schedule_migration WHERE id=1').toArray()[0]||null;}
  async fetch(req){
   const url=new URL(req.url);
+  if(url.hostname==='school-auth.internal')return publicAccountStore(this.storage,req,this.authEnv);
+  if(url.hostname==='school-data.internal'){
+   if(req.method==='GET'&&url.pathname==='/state'){initializePublicSchedule(this.sql);return this.legacy(req);}
+   if((url.pathname==='/api/schedule'&&req.method==='PUT')||(url.pathname==='/api/backups'&&['GET','POST'].includes(req.method))){initializePublicSchedule(this.sql);return this.legacy(req);}
+   return new Response(null,{status:404});
+  }
   if(url.hostname==='team.internal')return handleDeputyStore(this,req,this.authEnv,schedulePeerSignal);
   if(url.hostname==='own-login.internal'&&url.pathname.startsWith('/__scheduleauth/'))return ownAuthDO(this.storage,req,this.authEnv);
   if(url.pathname==='/api/peer-signal')return schedulePeerSignal((this.scheduleSignalRoom??=new Map()),req);
@@ -189,10 +196,11 @@ async function teamRoute(req,env,url){
 }
 
 export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});
+ const schools=await publicAccountRoute(req,env,url,opsLegacyUI);if(schools)return schools;
  if((req.method==='GET'||req.method==='HEAD')&&(url.pathname==='/login/schedule-pdf/v1/pdf.min.mjs'||url.pathname==='/login/schedule-pdf/v1/pdf.worker.min.mjs')){
   return new Response(req.method==='HEAD'?null:url.pathname.endsWith('/pdf.min.mjs')?schedulePdfJs:schedulePdfWorker,{headers:{...headers,'Cache-Control':'public, max-age=31536000, immutable','Content-Type':'text/javascript; charset=utf-8','Cross-Origin-Resource-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; script-src 'self'; connect-src 'self'"}});
  }
-if(url.pathname==='/login/team'||url.pathname.startsWith('/login/team/'))return teamRoute(req,env,url);if(url.pathname==='/login'&&!ownLoginEnabled(env)){if(req.method!=='GET'&&req.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});return new Response(req.method==='HEAD'?null:LOGIN_PAGE,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});}const own=await ownLoginRoute(req,env,url,LOGIN_PAGE,OWN_LOGIN_SCRIPT);if(own)return own;
+if(url.pathname==='/login/team'||url.pathname.startsWith('/login/team/'))return teamRoute(req,env,url);if(url.pathname==='/login'&&!ownLoginEnabled(env)){if(req.method!=='GET'&&req.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});return new Response(req.method==='HEAD'?null:LOGIN_PAGE,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});}const landing=publicAccountsEnabled(env)?LOGIN_PAGE.replace('</main>','<div class="panel"><a class="secondary" href="/login/schools">إنشاء حساب مدرسة أو الدخول بكلمة المرور</a></div></main>'):LOGIN_PAGE;const own=await ownLoginRoute(req,env,url,landing,OWN_LOGIN_SCRIPT);if(own)return own;
  if(url.pathname==='/connect-login'&&req.method==='GET'){
    if(!ownLoginEnabled(env))return new Response('Unavailable',{status:503,headers});
    const existing=await authenticated(req,env);if(!existing)return new Response('Access denied',{status:403,headers});

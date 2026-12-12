@@ -3,13 +3,32 @@ import {schedulePdfReader} from './schedule-pdf-reader.js';
 function pdfImportClient(){
  const pdfRules=schedulePdfReader(),pdfAssets='/login/schedule-pdf/v1/';
  let pdfReview=null;
+ async function exportImportableSchedulePdf(){
+  const control=document.querySelector('#modal'),original=$('#pdfExportStatus');
+  if(!control.open||!original)return;
+  original.textContent='جارٍ تجهيز ملف PDF…';
+  try{
+   const teachers=orderedScheduleTeachers();
+   const importable=pdfRules.encodeNative(teachers);
+   const label=activeScheduleLabel(),spec={paper:'a3',title:'الجدول العام للمعلمين',school:data.school,
+    name:'جدول-الذات-قابل-للاستيراد.pdf',summary:teachers.length+' معلم · الأسبوع كاملًا · '+label,
+    days:[...data.days],periods:data.periods,importable,rows:teachers.map(t=>({name:t.name,load:counts(t).lessons,nameReview:!!t.nameNote,
+     slots:t.slots.map(slot=>({value:slot.value||'—',subject:slot.subject||'',review:!!slot.note||slot.value==='؟'}))}))};
+   const logo=officialPrintLogo();if(!logo.complete||!logo.naturalWidth)await preparePrintLogo();
+   if(!control.open||$('#pdfExportStatus')!==original)return;
+   const file=pdfCover(spec),url=URL.createObjectURL(file);
+   const view=document.createElement('a');view.href=url;view.target='_blank';view.rel='noopener';view.textContent='فتح الملف';
+   original.replaceChildren('تم تجهيز PDF. ',view);
+   setTimeout(()=>URL.revokeObjectURL(url),180000);downloadScheduleFile(file,url);
+  }catch(e){if($('#pdfExportStatus')===original)original.textContent=e.message;}
+ }
  function openPdfScheduleImport(){
   if(!canChangePortfolio())return;
   if(Object.keys(portfolioMeta().tables).length>=9)return toast('الحد الحالي عشرة جداول. لم يتغير شيء.');
   pdfReview=null;
   openModal('استيراد جدول من PDF',
    '<div class="notice">يرتّب الموقع حصص الملف كما هي، ثم يفتحها في جدول جديد. جدولك الحالي وسجلاته تبقى كما هي.</div>'+
-   '<p class="small muted">اختر PDF نصيًا لجدول المعلمين الأسبوعي، فيه اسم المعلم وعناوين الأيام والحصص ورموز الفصول. القراءة تتم على هذا الجهاز. الصور الممسوحة غير مدعومة.</p>'+
+   '<p class="small muted">يدعم PDF النصي لجدول المعلمين، أو الملف الناتج من «تنزيل PDF قابل للاستيراد». القراءة على هذا الجهاز. الصور الممسوحة غير مدعومة.</p>'+
    '<div class="field"><label for="schedulePdfFile">ملف الجدول</label><input id="schedulePdfFile" type="file" accept=".pdf,application/pdf"></div>'+
    '<p id="schedulePdfState" role="status" aria-live="polite"></p>',()=>{void readPdfSchedule();return false});
   $('#apply').textContent='قراءة الملف';
@@ -33,6 +52,9 @@ function pdfImportClient(){
     lib.GlobalWorkerOptions.workerSrc=pdfAssets+'pdf.worker.min.mjs';
     task=lib.getDocument({data:bytes,isEvalSupported:false,disableFontFace:true,stopAtErrors:true,useWorkerFetch:false,enableXfa:false});
     const pdf=await task.promise;
+    const metadata=await pdf.getMetadata();
+    const native=pdfRules.decodeNative(metadata.info?.Keywords);
+    if(native)return native;
     if(pdf.numPages>24)throw Error('يدعم الاستيراد حتى ٢٤ صفحة في الملف الواحد.');
     const pages=[];
     for(n=1;n<=pdf.numPages;n++){
@@ -69,14 +91,15 @@ function pdfImportClient(){
   box.innerHTML=rows?table(['اليوم والحصة','الفصل / الرمز','المادة','المراجعة'],rows):'<p>لا توجد حصص لهذا المعلم.</p>';
  }
  function showPdfScheduleReview(model,label){
-  const {teachers,lessons,classes,subjects,issues,days}=model;
+  const {teachers,lessons,classes,subjects,issues,days,coverage}=model;
   const missing=pdfRules.days.filter((_,i)=>!days.includes(i));
-  const warning=issues.length||missing.length;
+  const warning=issues.length||missing.length||coverage.length;
   const summary=teachers.length+' معلم · '+lessons+' حصة · '+classes.length+' فصل · '+subjects.length+' مادة مقروءة';
   const errorRows=issues.slice(0,40).map(x=>'<li>'+esc(x.name+' · '+slotTitle(x.i)+' · '+x.text)+'</li>').join('');
   openModal('معاينة الجدول المستورد',
     '<div class="notice">'+esc(summary)+'</div>'+
     (missing.length?'<p class="error">أيام لم ترد في الملف: '+esc(missing.join('، '))+'</p>':'')+
+    (coverage.length?'<details open><summary>'+coverage.length+' معلم لم يظهر صفه في بعض أيام الملف</summary><p>هذه الأيام لم ترد لهذا المعلم، وليست حصصًا فارغة مؤكدة.</p><ul>'+coverage.slice(0,40).map(x=>'<li>'+esc(x.name+' · '+x.days.map(d=>pdfRules.days[d]).join('، '))+'</li>').join('')+'</ul>'+(coverage.length>40?'<p>تظهر أول ٤٠ حالة.</p>':'')+'</details>':'')+
     (issues.length?'<details open><summary>'+issues.length+' ملاحظة تحتاج مراجعة</summary><ul>'+errorRows+'</ul>'+(issues.length>40?'<p>تظهر أول ٤٠ ملاحظة هنا؛ تبقى جميع الخانات معلّمة في الجدول.</p>':'')+'</details>':'')+
     '<div class="field"><label for="schedulePdfName">اسم الجدول الجديد</label><input id="schedulePdfName" maxlength="70" value="'+esc(label||'جدول مستورد')+'"></div>'+
     '<details><summary>استعراض حصص كل معلم</summary><div class="field"><label for="schedulePdfTeacher">المعلم</label><select id="schedulePdfTeacher">'+teachers.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+'</option>').join('')+'</select></div><div id="schedulePdfPreview"></div></details>'+
@@ -98,7 +121,11 @@ function pdfImportClient(){
   const id='table-'+crypto.randomUUID();
   const matchingCatalog=catalog(), classData=new Map(matchingCatalog.classes.map(c=>[c.code,c]));
   const next={version:1,school:data.school,days:clone(data.days),periods:data.periods,settings:clone(data.settings),
-   teachers:model.teachers.map(t=>({...t,id:'pdf-'+crypto.randomUUID(),nameNote:''})),
+   teachers:model.teachers.map(t=>{
+    const gaps=[...(model.coverage.find(r=>r.name===t.name)?.days||[]),...[0,1,2,3,4].filter(d=>!model.days.includes(d))];
+    const slots=t.slots.map((s,i)=>gaps.includes(Math.floor(i/7))?{...s,note:'هذا اليوم غير ممثل في صف المعلم في ملف PDF'}:s);
+    return {...t,slots,id:'pdf-'+crypto.randomUUID(),nameNote:''};
+   }),
    catalog:{stages:matchingCatalog.stages,classes:model.classes.map(code=>classData.get(code)||{code,stage:'',grade:'',section:''}),subjects:model.subjects},
    absences:[],covers:[],archivedCovers:[],history:[{time:new Date().toISOString(),label:'إنشاء جدول مستقل من PDF'}]};
   const updated={...root,schedulePortfolio:{...meta,tables:{...meta.tables,[id]:{name,data:next}}}};
@@ -115,7 +142,16 @@ export function enhanceSchedulePdfImport(html){
  const chosen=html.includes(ident)?ident:alternative;
  if(!html.includes(chosen)||!html.includes(' function openSchedulePortfolio('))throw Error('Missing schedule PDF import anchors');
  const add=chosen===ident?"${btn('استيراد PDF إلى جدول جديد','openPdfScheduleImport()')}":"+btn('استيراد PDF إلى جدول جديد','openPdfScheduleImport()')";
- html=html.replace(chosen,()=>chosen+add);
+ const exportAction="btn('تنزيل PDF قابل للاستيراد','exportImportableSchedulePdf()')";
+ const status='<p id="pdfExportStatus" class="small muted" role="status">الملف يشمل الأسماء والحصص والمواد فقط؛ لا يشمل الجوال أو سجلات الغياب والانتظار.</p>';
+ // Insert into the same actions group; status remains outside it.
+ html=html.replace(chosen,()=>chosen+add+(chosen===ident?'\${'+exportAction+'}':"+"+exportAction));
+ const title="openModal('إدارة الجداول',";
+ const context=html.indexOf(title);
+ if(context<0)throw Error('Missing export status anchor');
+ const end=html.indexOf(',()=>true);',context);
+ if(end<0||html[end-1]!=='`')throw Error('Unrecognized portfolio modal');
+ html=html.slice(0,end-1)+status+html.slice(end-1);
  const body=pdfImportClient.toString();
  return html.replace(' function openSchedulePortfolio(',()=>schedulePdfReader.toString()+'\n'+body.slice(body.indexOf('{')+1,body.lastIndexOf('}'))+'\n function openSchedulePortfolio(');
 }

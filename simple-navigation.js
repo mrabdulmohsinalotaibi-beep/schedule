@@ -68,7 +68,8 @@ function simpleNavigation(){
   }
   if(schedulePages.includes(page)){
    if(dayFilter!=='all'&&(Number(dayFilter)<0||Number(dayFilter)>4))return selector()+panel('لا توجد حصص اليوم','<p>لعرض الجدول الكامل اختر «الأسبوع».</p>');
-   return selector()+fallback();
+   const grades=page==='master'&&typeof athPocket!=='undefined'&&!athPocket.wantsWeek()?stageLegend(masterStageRows([])):'';
+   return selector()+grades+fallback();
   }
   return fallback();
  }
@@ -86,6 +87,7 @@ const simpleCss=`
 .ath-simple-actions,.ath-simple-switch{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .ath-simple-switch+ .ath-simple-switch{margin-top:8px}.ath-simple-schedule{margin-bottom:12px}
 .ath-simple-switch button[aria-pressed=true]{background:#264b37;color:white}
+.master-grade-filter{border-radius:100px!important;white-space:normal;min-height:39px;padding-inline:12px}.master-grade-filter[aria-pressed=true]{outline:2px solid #244635;outline-offset:2px;font-weight:750}.master-grade-filter[data-master-grade="-1"]{background:#f1f5ed}.master-grade-filter:focus-visible{outline:3px solid #8b6b1e;outline-offset:2px}
 .ath-simple button,.ath-simple-today button,.ath-simple-switch button{min-height:44px}
 @media print{.ath-simple-schedule,.ath-simple-today{display:none!important}}
 `;

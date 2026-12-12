@@ -1,3 +1,6 @@
+import {enhanceSchedulePdfImport} from './schedule-pdf-import.js';
+import schedulePdfJs from './vendor/schedule-pdf/pdf.min.mjs.txt';
+import schedulePdfWorker from './vendor/schedule-pdf/pdf.worker.min.mjs.txt';
 import {deputyCookie,deputyToken,deputyPost,teamRead,deputyStoreCall,handleDeputyStore} from './deputy-auth.js';
 import {deputyHTML} from './deputy-ui.js';
 import {installDeputyOwner} from './deputy-owner.js';
@@ -13,7 +16,8 @@ const transportStart=UI.indexOf('function createSchedulePeerSync('),transportEnd
 if(transportStart<0||transportEnd<0)throw Error('Missing team transport');
 const deputyTransport=UI.slice(transportStart,transportEnd).replace('return {start,stop,send,peers};','return {start,stop,send,peers,id};').replace("let next=1600;","let next=endpoint.includes('/login/team')?3000:1600;");
 const teamUI=installDeputyOwner(UI.replace('return {start,stop,send,peers};','return {start,stop,send,peers,id};').replace("let next=1600;","let next=endpoint.includes('/login/team')?3000:1600;").replace('function settings(){let s=data.settings;return `','function settings(){let s=data.settings;return `<section class="panel"><h2>فريق المدرسة</h2><p>متابعة الجدول وتوزيع الانتظار بحساب منفصل.</p>${btn("صلاحيات فريق المدرسة","openDeputyAccounts()","primary")}</section>'),createDeputyCoverPolicy);
-const opsUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(teamUI),true)), opsLegacyUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false));
+const baseOpsUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(teamUI),true)), baseOpsLegacyUI=enhanceHijriDates(enhanceSchedulePortfolio(enhanceCoverOperations(LEGACY_UI),false));
+const opsUI=enhanceSchedulePdfImport(baseOpsUI),opsLegacyUI=enhanceSchedulePdfImport(baseOpsLegacyUI);
 const HOST='schedule.athat.app',ISS='https://curly-bonus-2d13.cloudflareaccess.com';
 const headers={'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json=(v,status=200)=>Response.json(v,{status,headers});
@@ -183,7 +187,11 @@ async function teamRoute(req,env,url){
  return json({error:'not found'},404);
 }
 
-export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});if(url.pathname==='/login/team'||url.pathname.startsWith('/login/team/'))return teamRoute(req,env,url);if(url.pathname==='/login'&&!ownLoginEnabled(env)){if(req.method!=='GET'&&req.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});return new Response(req.method==='HEAD'?null:LOGIN_PAGE,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});}const own=await ownLoginRoute(req,env,url,LOGIN_PAGE,OWN_LOGIN_SCRIPT);if(own)return own;
+export default {async fetch(req,env){const url=new URL(req.url);if(url.hostname!==HOST)return new Response('Not found',{status:404,headers});
+ if((req.method==='GET'||req.method==='HEAD')&&(url.pathname==='/login/schedule-pdf/v1/pdf.min.mjs'||url.pathname==='/login/schedule-pdf/v1/pdf.worker.min.mjs')){
+  return new Response(req.method==='HEAD'?null:url.pathname.endsWith('/pdf.min.mjs')?schedulePdfJs:schedulePdfWorker,{headers:{...headers,'Cache-Control':'public, max-age=31536000, immutable','Content-Type':'text/javascript; charset=utf-8','Cross-Origin-Resource-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; script-src 'self'; connect-src 'self'"}});
+ }
+if(url.pathname==='/login/team'||url.pathname.startsWith('/login/team/'))return teamRoute(req,env,url);if(url.pathname==='/login'&&!ownLoginEnabled(env)){if(req.method!=='GET'&&req.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});return new Response(req.method==='HEAD'?null:LOGIN_PAGE,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','X-Robots-Tag':'noindex, nofollow','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});}const own=await ownLoginRoute(req,env,url,LOGIN_PAGE,OWN_LOGIN_SCRIPT);if(own)return own;
  if(url.pathname==='/connect-login'&&req.method==='GET'){
    if(!ownLoginEnabled(env))return new Response('Unavailable',{status:503,headers});
    const existing=await authenticated(req,env);if(!existing)return new Response('Access denied',{status:403,headers});

@@ -378,8 +378,8 @@ function clientOperations(){
   if(prev)$('#teacherDisplaySort')?.focus();
  }
  let activeMasterGrade=-1, masterGradeTable=null;
- function masterGradeOptions(){
-  const scope=shownStages();
+ function masterGradeOptions(all=false){
+  const scope=all?null:shownStages();
   return [...new Map([...stageCatalog().byClass.values()].filter(s=>s.gradeTone>=0&&(!scope||scope.has(s.key))).map(s=>[s.gradeTone,s])).values()].sort((a,b)=>a.gradeTone-b.gradeTone);
  }
  function masterGradeSelection(options){
@@ -401,8 +401,8 @@ function clientOperations(){
   const wanted=masterGradeSelection();
   return wanted?new Set([...stageCatalog().byClass].filter(([,s])=>s.gradeTone===wanted.gradeTone).map(([id])=>id)):null;
  }
- function masterStageRows(teachers){
-  const catalogue=stageCatalog(),{tones,unknown}=catalogue,grouped=masterStageOn(),seen=new Map(),buckets=new Map(),scope=shownStages(),gradeOptions=masterGradeOptions(),grade=masterGradeSelection(gradeOptions);
+ function masterStageRows(teachers,policy=null){
+  const catalogue=stageCatalog(),{tones,unknown}=catalogue,grouped=policy?false:masterStageOn(),seen=new Map(),buckets=new Map(),scope=policy?null:shownStages(),gradeOptions=masterGradeOptions(!!policy),grade=policy?policy.grade:masterGradeSelection(gradeOptions);
   const rows=[];
   for(const t of teachers){
    const original=teacherStageView(t,catalogue,scope);
@@ -599,16 +599,24 @@ function clientOperations(){
  }
  const weeklyA3Font='Arial, "Noto Sans Arabic", sans-serif';
  const weeklyA3MaxTeachers=50;
- function weeklyA3Spec(){
-  const teachers=orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
+ function weeklyA3Spec(selection){
+  const forced=selection!==undefined;
+  const grade=forced?(selection==='all'?null:masterGradeOptions(true).find(g=>String(g.gradeTone)===selection)):masterGradeSelection();
+  if(forced&&selection!=='all'&&!grade)throw Error('اختر صفًا دراسيًا صالحًا.');
+  const teachers=forced?orderedScheduleTeachers():orderedScheduleTeachers().filter(t=>filterT(t)&&(!reviewFilter||counts(t).uncertain||t.nameNote));
   const showSubjects=masterShowsSubjects();
   const label=typeof activeScheduleLabel==='function'?String(activeScheduleLabel()||''):'';
-  const {rows,teacherCount}=masterStageRows(teachers);
-  if(rows.length>weeklyA3MaxTeachers)throw Error('للطباعة المقروءة على ورقة A3 واحدة، صفِّ النتائج إلى ٥٠ صفًا أو أقل، أو اختر A4.');
-  const summary=[teacherCount+' معلّمًا','الأسبوع الدراسي كاملًا',label,query.trim()?'بحث: '+query.trim():'',reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
-  return {paper:'a3',title:masterGradeSelection()?'جدول '+masterGradeSelection().gradeLabel:'الجدول العام للمعلمين',school:data.school,name:masterGradeSelection()?'جدول-'+masterGradeSelection().gradeLabel+'-A3.pdf':'الجدول-الأسبوعي-A3.pdf',summary,days:[...data.days],periods:data.periods,
+  const {rows,teacherCount}=masterStageRows(teachers,forced?{grade}:null);
+  if(forced&&!rows.length)throw Error(grade?'لا توجد حصص مسندة لهذا الصف.':'لا يوجد معلمون في الجدول الحالي.');
+  const summary=[teacherCount+' معلّمًا','الأسبوع الدراسي كاملًا',label,(!forced&&query.trim())?'بحث: '+query.trim():'',!forced&&reviewFilter?'المراجعة فقط':''].filter(Boolean).join('  ·  ');
+  const title=grade?'جدول '+grade.gradeLabel:'الجدول الكامل للمعلمين';
+  return {paper:'a3',title,school:data.school,name:grade?'جدول-'+grade.gradeLabel+'-A3.pdf':'الجدول-الكامل-A3.pdf',summary,days:[...data.days],periods:data.periods,
    rows:rows.map(row=>({name:row.t.name+(row.stage?' · '+row.stage.label:''),nameReview:!!row.t.nameNote,load:row.load,tone:row.stage?.tone,
     slots:Array.from({length:data.days.length*data.periods},(_,i)=>{const slot=stageSlotVisible(row,i)?row.t.slots[i]:null;return {value:slot?.value||'—',subject:showSubjects&&slot?.value?slot.subject||'':'',review:!!slot?.note||slot?.value==='؟',tone:slot?row.stages[i]?.gradeTone:undefined};})}))};
+ }
+ function weeklyA3Parts(spec){
+  const count=Math.max(1,Math.ceil(spec.rows.length/weeklyA3MaxTeachers));
+  return Array.from({length:count},(_,i)=>({...spec,rows:spec.rows.slice(i*weeklyA3MaxTeachers,(i+1)*weeklyA3MaxTeachers),summary:spec.summary+(count>1?' · ورقة '+(i+1)+' من '+count:'')}));
  }
  function renderWeeklyA3(spec){
   const canvas=document.createElement('canvas'),W=1190.55,H=841.89,scale=3;
@@ -669,14 +677,16 @@ function clientOperations(){
   const [start,end]=closeoutPeriod(),{rows,totals}=schoolCloseout(start,end);
   return {rows:[...rows,['الإجمالي',...totals]],title:'تقرير إقفال الانتظار',subtitle:'الفترة: '+start+' إلى '+end,headers:closeoutHeaders,widths:[300,290,280,280,310],name:'تقرير-الانتظار-'+start+'-'+end+'.pdf',note:'المنفذة جزء من المسندة · التقرير يشمل السجلات المتاحة في الجدول الحالي'};
  }
- let printDeskSpec=null,printDeskFile=null,printDeskUrl='',printDeskKind='';
+ let printDeskSpec=null,printDeskFile=null,printDeskUrl='',printDeskKind='',printDeskScope='all';
  function openSchedulePrint(){
   try{
-   printDeskKind=page;printDeskSpec=printGrid(page);printDeskFile=null;printDeskUrl='';
+   printDeskKind=page;printDeskSpec=printGrid(page);printDeskFile=null;printDeskUrl='';printDeskScope=String(masterGradeSelection()?.gradeTone??'all');
    const dialog=$('#modal');
-   const format=printDeskKind==='master'?'<div class="field"><label for="schedulePrintFormat">حجم الورق</label><select id="schedulePrintFormat" onchange="setSchedulePrintFormat(this.value)"><option value="a4">A4 أفقي · حسب الأيام المعروضة</option><option value="a3">A3 أفقي · الأسبوع كاملًا في صفحة واحدة</option></select></div><p id="schedulePrintFormatHelp" class="small muted"></p>':'';
-   openModal('طباعة / PDF',`<h3>${esc(printDeskSpec.title)}</h3>${format}<p class="small muted">تقدر تحفظ نسخة PDF حتى لو المتصفح ما فتح نافذة الطباعة. على الجوال تقدر تستخدم «مشاركة PDF» ثم «طباعة» إذا ظهرت في قائمة المشاركة.</p><div class="actions">${btn('تحميل PDF',"schedulePdfDesk('download')",'primary')}${btn('مشاركة PDF',"schedulePdfDesk('share')")}${btn('طباعة من المتصفح','printScheduleNative(printDeskSpec)')}</div><div id="printDeskStatus" role="status"></div>`,()=>true);
+   const grades=masterGradeOptions(true);
+   const format=printDeskKind==='master'?'<div class="field"><label for="schedulePrintFormat">حجم الورق</label><select id="schedulePrintFormat" onchange="setSchedulePrintFormat(this.value)"><option value="a4">A4 أفقي · حسب الأيام المعروضة</option><option value="a3">PDF A3 أفقي · الأسبوع كاملًا</option></select></div><div class="field" hidden id="schedulePrintScopeRow"><label for="schedulePrintScope">نطاق تصدير A3</label><select id="schedulePrintScope" onchange="setSchedulePrintFormat()">'+options([['all','الجدول الكامل']],printDeskScope)+(grades.length?'<optgroup label="صف محدد">'+options(grades.map(g=>[String(g.gradeTone),g.gradeLabel]),printDeskScope)+'</optgroup>':'')+'</select></div><p id="schedulePrintFormatHelp" class="small muted"></p>':'';
+   openModal('طباعة / PDF',`<h3 id="schedulePrintTitle">${esc(printDeskSpec.title)}</h3>${format}<p class="small muted">تقدر تحفظ نسخة PDF حتى لو المتصفح ما فتح نافذة الطباعة. على الجوال تقدر تستخدم «مشاركة PDF» ثم «طباعة» إذا ظهرت في قائمة المشاركة.</p><div class="actions">${btn('تحميل PDF',"schedulePdfDesk('download')",'primary')}${btn('مشاركة PDF',"schedulePdfDesk('share')")}${btn('طباعة من المتصفح','printScheduleNative(printDeskSpec)')}</div><div id="printDeskStatus" role="status"></div>`,()=>true);
    $('#apply').textContent='إغلاق';
+   if(printDeskKind==='master'&&data.teachers.length){$('#schedulePrintFormat').value='a3';setSchedulePrintFormat('a3');}
    dialog.addEventListener('close',()=>{
     printDeskKind='';
     const url=printDeskUrl;if(url)setTimeout(()=>URL.revokeObjectURL(url),120000);
@@ -684,16 +694,22 @@ function clientOperations(){
    },{once:true});
   }catch(e){toast(e.message)}
  }
- function setSchedulePrintFormat(format){
+ function setSchedulePrintFormat(format='a3'){
   if(printDeskKind!=='master')return;
-  const status=$('#printDeskStatus'),help=$('#schedulePrintFormatHelp');
+  const status=$('#printDeskStatus'),help=$('#schedulePrintFormatHelp'),scope=$('#schedulePrintScope'),scopeBox=$('#schedulePrintScopeRow');
   try{
-   const next=format==='a3'?weeklyA3Spec():printGrid('master');
+   const a3=format==='a3',selected=scope.value;
+   const next=a3?weeklyA3Spec(selected):printGrid('master');
    const url=printDeskUrl;if(url)setTimeout(()=>URL.revokeObjectURL(url),120000);
    printDeskSpec=next;printDeskFile=null;printDeskUrl='';clearSchedulePrint();status.replaceChildren();
-   help.textContent=format==='a3'?'يشمل جميع أيام الأسبوع حتى لو تعرض يومًا واحدًا. يحافظ على البحث وخيار «المراجعة فقط».':'';
+   $('#schedulePrintTitle').textContent=next.title;
+   scopeBox.hidden=!a3;
+   if(a3)printDeskScope=selected;
+   const count=a3?weeklyA3Parts(next).length:0;
+   help.textContent=a3?(selected==='all'?'كل المعلمين والحصص، بدون تطبيق فلاتر العرض.':'المعلمون وحصص الصف المختار فقط.')+' · '+(count===1?'ورقة A3 واحدة':count+' أوراق A3'):'';
   }catch(e){
-   $('#schedulePrintFormat').value=printDeskSpec?.paper==='a3'?'a3':'a4';
+   const valid=printDeskSpec?.paper==='a3';
+   $('#schedulePrintFormat').value=valid?'a3':'a4';scopeBox.hidden=!valid;scope.value=printDeskScope;
    status.textContent=e.message;
   }
  }
@@ -733,8 +749,8 @@ function clientOperations(){
   if(spec.paper==='a3'){
    try{
     const style=document.createElement('style');style.id='scheduleA3Paper';style.media='print';
-    style.textContent='@page{size:A3 landscape;margin:0}html,body{margin:0!important;padding:0!important}#schedulePrintOnly{margin:0!important;padding:0!important}#schedulePrintOnly canvas{display:block;width:419mm;height:auto;max-width:none;max-height:none;break-inside:avoid}';
-    const canvas=renderWeeklyA3(spec);el.append(canvas);document.head.append(style);document.body.append(el);document.body.classList.add('schedule-printing');
+    style.textContent='@page{size:A3 landscape;margin:0}html,body{margin:0!important;padding:0!important}#schedulePrintOnly{margin:0!important;padding:0!important}#schedulePrintOnly canvas{display:block;width:419mm;height:auto;max-width:none;max-height:none;break-inside:avoid}#schedulePrintOnly canvas:not(:last-child){break-after:page}';
+    const pages=weeklyA3Parts(spec);if(pages.length>3)throw Error('نزّل ملف PDF لطباعة جميع الأوراق.');for(const part of pages)el.append(renderWeeklyA3(part));document.head.append(style);document.body.append(el);document.body.classList.add('schedule-printing');
     el.getBoundingClientRect();window.print();
    }catch(e){toast('تعذر فتح الطباعة. استخدم تنزيل PDF.');}
    return;
@@ -975,7 +991,7 @@ export function enhanceCoverOperations(html){
  replace("x.cover?.completed?'منفذ':x.cover?'مسند':'متبقٍ'])}", "x.cover?.completed?'منفذ':x.cover?'مسند':'متبقٍ']).concat(teacherReturnRows().flatMap(a=>Array.isArray(a.returned.canceled)?a.returned.canceled.filter(c=>c.why==='return').map(c=>[String(c.p+1)+' · '+periodTime(c.p),c.classCode||'—',getT(a.t)?.name||'—',c.subName||'—','أُلغي لحضور المعلم']):[]))}");
  replace('function pdfCover(){\n const rows=coverReportRows(),chunks=[];', 'function pdfCover(report){\n const rows=report?.rows||coverReportRows(),chunks=[];');
  replace("for(let i=0;i<Math.max(1,rows.length);i+=13)chunks.push(rows.slice(i,i+13));const imgs=[];","for(const part of report?.groups||[{rows,subtitle:report?.subtitle}])for(let i=0;i<Math.max(1,part.rows.length);i+=13)chunks.push({rows:part.rows.slice(i,i+13),subtitle:part.subtitle});const imgs=[];");
- replace("const imgs=[];\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;", "const large=report?.paper==='a3',letter=report?.paper==='letter',pageW=letter?595.28:large?1190.55:842,pageH=letter?841.89:large?841.89:595,imgs=[];let pxW=1600,pxH=1130;if(large||letter){const canvas=letter?paintAttendanceLetter(report.letter,report.schoolMark):renderWeeklyA3(report);pxW=canvas.width;pxH=canvas.height;imgs.push(Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0)));chunks.length=0;}\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;");
+ replace("const imgs=[];\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;", "const large=report?.paper==='a3',letter=report?.paper==='letter',pageW=letter?595.28:large?1190.55:842,pageH=letter?841.89:large?841.89:595,imgs=[];let pxW=1600,pxH=1130;if(large||letter){for(const part of (large?weeklyA3Parts(report):[report])){const canvas=letter?paintAttendanceLetter(part.letter,part.schoolMark):renderWeeklyA3(part);pxW=canvas.width;pxH=canvas.height;imgs.push(Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0)));if(large){canvas.width=1;canvas.height=1;}}chunks.length=0;}\n for(let pg=0;pg<chunks.length;pg++){const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1130;");
  replace("/MediaBox [0 0 842 595]","/MediaBox [0 0 '+pageW+' '+pageH+']");
  replace("/Subtype /Image /Width 1600 /Height 1130 /ColorSpace","/Subtype /Image /Width '+pxW+' /Height '+pxH+' /ColorSpace");
  replace("842 0 0 595 0 0 cm", "'+pageW+' 0 0 '+pageH+' 0 0 cm");

@@ -65,7 +65,7 @@ export async function ownAuthDO(storage,req,env){
    });
    if(result!=='send')return j({error:result},result==='slow'?429:409);
    try{
-     await env.OTP_EMAIL.send({from:{name:'جدول الذات',email:env.OTP_FROM},to:env.OWNER_EMAIL,subject:'رمز تسجيل الدخول إلى جدول الذات',text:'رمز الدخول: '+code+'. صالح لمدة عشر دقائق. لا تشارك الرمز مع أحد. إذا لم تطلبه، تجاهل هذه الرسالة.'});
+     await sendOwnerCode(env,code,mac);
    }catch{await storage.delete(k);return j({error:'unavailable'},503);}
    await storage.transaction(async tx=>{const v=await tx.get(k);if(v?.mac===mac){v.pending=false;await tx.put(k,v);}});
    await prune(storage);return ok();
@@ -189,4 +189,19 @@ function idleClient(){
  document.addEventListener('visibilitychange',()=>{if(document.hidden){if(queued&&!inFlight){clearTimeout(timer);void ping(true);}}else if(!closed){queued=true;flush();}});
  // A visible open of the authenticated workspace counts; background signaling never does.
  if(!document.hidden)void ping(true);else void ping(false);
+}
+
+async function sendOwnerCode(env,code,fingerprint){
+ const subject='رمز تسجيل الدخول إلى جدول الذات';
+ const text='رمز الدخول: '+code+'. صالح لمدة عشر دقائق. لا تشارك الرمز مع أحد. إذا لم تطلبه، تجاهل هذه الرسالة.';
+ if(typeof env.RESEND_API_KEY==='string'&&/^re_[A-Za-z0-9_-]{10,180}$/.test(env.RESEND_API_KEY)){
+  try{
+   const r=await fetch('https://api.resend.com/emails',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(5000),
+    headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'schedule-owner/'+fingerprint},
+    body:JSON.stringify({from:'جدول الذات <schedule-activation@mail.athat.app>',to:[env.OWNER_EMAIL],subject,text})});
+   if(r.ok){const answer=await r.json();if(typeof answer.id==='string'&&/^[a-f0-9-]{36}$/i.test(answer.id))return;}
+   else {void r.body?.cancel().catch(()=>{});}
+  }catch{}
+ }
+ await env.OTP_EMAIL.send({from:{name:'جدول الذات',email:env.OTP_FROM},to:env.OWNER_EMAIL,subject,text});
 }

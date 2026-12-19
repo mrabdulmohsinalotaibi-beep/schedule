@@ -1,4 +1,4 @@
-import {publicAccountRoute,publicAccountStore,publicAccountsEnabled,initializePublicSchedule} from './public-accounts.js';
+import {publicAccountRoute,publicAccountStore,publicAccountsEnabled,initializePublicSchedule,withAccountProfile} from './public-accounts.js';
 import {enhanceSimpleNavigation} from './simple-navigation.js';
 import {enhanceSchedulePdfImport} from './schedule-pdf-import.js';
 import schedulePdfJs from './vendor/schedule-pdf/pdf.min.mjs.txt';
@@ -233,6 +233,8 @@ if(url.pathname==='/login/team'||url.pathname.startsWith('/login/team/'))return 
    const state=await legacy.json();body=(personal?ownUi(brandedUi(opsLegacyUI)):brandedUi(opsLegacyUI)).replace('__PRIVATE_ORIGINAL__',()=>safe(state.original)).replace('__PRIVATE_CURRENT__',()=>safe({data:state.data,revision:state.revision}));
   }else body=(personal?ownUi(brandedUi(opsUI)):brandedUi(opsUI)).replace('__PRIVATE_MODE__',()=>safe({scope,sealed}));
   if(personal)body=/<\/body>/i.test(body)?body.replace(/<\/body>/i,'<script defer src="/login/activity.js"></script></body>'):body+'<script defer src="/login/activity.js"></script>';
+  const claim=personal?null:parse(req.headers.get('Cf-Access-Jwt-Assertion').split('.')[1]);
+  body=withAccountProfile(body,{email:personal?env.OWNER_EMAIL:claim.email,name:typeof claim?.name==='string'?claim.name:null,role:'مالك الحساب',method:personal?'رمز التحقق بالبريد الإلكتروني':'Cloudflare Access',logout:personal?'/login/signout':'/cdn-cgi/access/logout?returnTo=https%3A%2F%2Fschedule.athat.app%2Flogin'});
   return new Response(body,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});
  }
   return new Response('Not found',{status:404,headers});}};
